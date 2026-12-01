@@ -47,7 +47,7 @@ if (!uninstalling) {
 let win = null;
 let settings = null;
 let msAbort = null;
-// what the game is doing: idle, busy (getting it ready) or running
+// Game state: idle, busy (preparing), running.
 const session = { phase: 'idle', abort: null, child: null, startedAt: 0, server: null, outputFile: null, stopping: false };
 
 function gameRoot() {
@@ -99,7 +99,7 @@ function createWindow() {
       win.show();
       return;
     }
-    // shown but see-through and without focus: the page runs as if on screen, nobody sees it
+    // Keep the page rendering without displaying or focusing the screenshot window.
     win.setOpacity(0);
     win.showInactive();
   });
@@ -118,7 +118,7 @@ function createWindow() {
   if (process.env.VANILLA_SHOT) screenshotMode();
 }
 
-// VANILLA_SHOT=out.png [VANILLA_SHOT_JS=...] - for checking the look without anyone at the screen
+// Screenshot mode: VANILLA_SHOT=out.png [VANILLA_SHOT_JS=...].
 function screenshotMode() {
   win.webContents.once('did-finish-load', async () => {
     try {
@@ -290,7 +290,7 @@ async function launch(server) {
     started.child.on('exit', code => onExit(code).catch(() => {}));
     if (close) {
       started.child.unref();
-      // Give the session_end row time to leave before the app goes away.
+      // Allow the session_end request to finish before quitting.
       setTimeout(() => app.quit(), 1500);
     } else if (s.afterLaunch === 'hide' && win) {
       setTimeout(() => win && win.minimize(), 1200);
@@ -337,7 +337,7 @@ async function onExit(code) {
   const ranFor = Date.now() - session.startedAt;
   session.child = null;
   const extra = { exitCode: code, ranFor };
-  // a game closed with the loader's own button is no crash, whatever code it leaves with
+  // Exclude launcher-initiated stops from crash detection.
   if (code !== 0 && code !== null && !session.stopping) {
     const found = await exitCrash(session.startedAt);
     // A slow exit writes only a watchdog report. A real crash file still counts.
@@ -363,7 +363,7 @@ async function onExit(code) {
   }
 }
 
-// The game writes its console as log4j XML; what a person wants to read is the messages and the errors
+// Extract messages and errors from log4j XML.
 async function outputTail(file) {
   let text;
   try {
@@ -533,7 +533,7 @@ function scheduleLogPump() {
 }
 
 // Windows fs.watch can stall for seconds while the game holds the file open or
-// recreates it; a light poll keeps the tail honest no matter what the events do.
+// recreates it; poll as a fallback.
 function startLogPoll() {
   clearInterval(logFollow.poll);
   logFollow.poll = setInterval(() => { pumpLog().catch(() => {}); }, 200);

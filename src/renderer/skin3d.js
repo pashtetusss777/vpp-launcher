@@ -1,7 +1,4 @@
-/*
- * A Minecraft player you can spin. The skin is drawn with the usual 64×64 layout:
- * base layer, then the hat and clothes a little larger.
- */
+// Render 64×64 Minecraft skins with separate base and outer layers.
 (() => {
   'use strict';
 

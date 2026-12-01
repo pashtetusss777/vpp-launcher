@@ -9,13 +9,13 @@ const SIZES = [1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 32, 48, 64, 96, 128, 192, 256];
 let installed = null;
 let reading = null;
 
-// Windows keeps a little for itself (and the graphics chip), so what it can use is just under what is installed
+// Round usable RAM up to a common module capacity to account for reserved memory.
 function estimate() {
   const usable = os.totalmem() / GB;
   return SIZES.find(size => size >= usable - 0.05) || Math.ceil(usable);
 }
 
-// What is printed on the memory sticks: Windows reports a little less as usable, the sticks know better
+// Query physical module capacity; os.totalmem() reports usable RAM.
 function readInstalled() {
   if (installed !== null) return Promise.resolve(installed);
   if (reading) return reading;
@@ -36,7 +36,7 @@ function readInstalled() {
   return reading;
 }
 
-// Without waiting: until the sticks have answered, what Windows can use stands in for them
+// With wait=false, return an estimate until the physical-memory query completes.
 async function memory({ wait = true } = {}) {
   const usable = os.totalmem() / GB;
   return {
@@ -47,7 +47,7 @@ async function memory({ wait = true } = {}) {
   };
 }
 
-// UUID.nameUUIDFromBytes("OfflinePlayer:" + name): what a server in offline mode calls the player
+// Match Java's UUID.nameUUIDFromBytes("OfflinePlayer:" + name).
 function offlineUuid(name) {
   const b = crypto.createHash('md5').update('OfflinePlayer:' + name, 'utf8').digest();
   b[6] = (b[6] & 0x0f) | 0x30;

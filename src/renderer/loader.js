@@ -1,7 +1,4 @@
-/*
- * Vanilla++ - the page. Everything that touches the disk, the network or the game goes through
- * window.vanilla (src/main/preload.js); this file only shows it and moves.
- */
+// Main-process API: window.vanilla (src/main/preload.js).
 (() => {
   'use strict';
 
@@ -157,10 +154,7 @@
 
   // ------------------------------------------------------------------ backdrop: the menu's panoramas, parallax, particles
 
-  // The same panoramas the client's main menu stands in, drawn the same way: a 3x2 sheet of cube faces
-  // looked into, with a slow sway of its own and the cursor's pull. The End's faces disagree where they
-  // meet (its shader pack worked the fog out per face), so its view stays narrow and nearly still - as in
-  // the menu.
+  // Panoramas use a 3x2 cube-face atlas. Keep the End's view narrow to hide fog seams.
   const PANORAMAS = {
     sakura: { label: 'Сакура', sheet: 'assets/sakura.jpg', fov: 62, sway: 4.5, parallax: 2.2, maxHalf: 60, particles: 'petals' },
     end: { label: 'Энд', sheet: 'assets/end.jpg', fov: 62, sway: 1.0, parallax: 1.0, maxHalf: 44, particles: 'dust' },
@@ -300,10 +294,9 @@
     pano.draw(shownPano, yaw, pitch, tanHalf, aspect);
   }
 
-  // what drifts through the air: petals falling past the sakura, the End's dust rising slowly
+  // Sakura petals fall; End particles rise.
   const canvas = $('#petals'), ctx = canvas.getContext('2d');
   const DUST_COLORS = ['#cdb8ff', '#b79cff', '#e4d8ff', '#a98cf5'];
-  // petal shades are mixes of the live accent toward white (one slightly dark) — sakura was just one accent
   const PETAL_SHADES = [0.45, 0.1, 0.62, -0.1, 0.28];
   let particleKind = 'petals';
   const petals = [];
@@ -348,7 +341,7 @@
     };
   }
 
-  // a new backdrop's air: what drifts now melts away, and the new kind shows up all over at once
+  // Fade out existing particles before spawning the new backdrop's particles.
   function setParticles(kind) {
     if (kind === particleKind) return;
     particleKind = kind;
@@ -371,7 +364,6 @@
         p.x += (p.vx + Math.sin(p.sway * 0.7) * 5 - curX * 2) * dt;
         p.y += p.vy * dt;
         p.twinkle += dt * 2.2;
-        // a speck leaving at the top comes back as whatever the backdrop drifts now
         if (p.y < -20) petals[i] = petal(false);
         const a = p.alpha * p.fade * (0.7 + 0.3 * Math.sin(p.twinkle));
         ctx.globalAlpha = a * 0.22;
@@ -402,7 +394,7 @@
     ctx.globalAlpha = 1;
   }
 
-  // the backdrop rests while the loader is minimized or the game has the screen
+  // Pause background animation while minimized or while the game runs.
   let last = performance.now();
   function frame(now) {
     const dt = Math.min(.05, (now - last) / 1000);
@@ -439,7 +431,6 @@
     $$('.page').forEach(p => {
       const on = p.dataset.page === page;
       if (on && !p.classList.contains('on')) {
-        // replay the entrance of the page's pieces
         p.classList.remove('on');
         void p.offsetWidth;
       }
@@ -539,7 +530,7 @@
     }
   }
 
-  // grows its slot open first and then slides into it, so it never shows through the rows it pushes
+  // Expand the slot before sliding in to avoid overlapping adjacent rows.
   function arrive(wrap) {
     const row = wrap.firstElementChild;
     const h = wrap.offsetHeight;
@@ -549,7 +540,6 @@
     setTimeout(() => effects(row), 120);
   }
 
-  // slides out to the right and fades, and only then closes its slot
   function leave(wrap, done) {
     const row = wrap.firstElementChild;
     const h = wrap.offsetHeight;
@@ -660,7 +650,7 @@
     showBuild();
   }
 
-  // the mods folder can change behind the loader's back; the list follows without losing its place
+  // Refresh external mod changes without resetting scroll position.
   let modsSignature = '';
   const signature = () => JSON.stringify(allMods().map(m => [m.key, m.enabled, m.version, m.size]));
   async function refreshMods(arrivals = []) {
@@ -801,7 +791,6 @@
   $('#modAdd').addEventListener('click', async () => addDropped(await api.pick('jar')));
   $('#modSearch').addEventListener('input', () => onShelfQuery('mods'));
 
-  // a file dragged over any part of the window
   let dragDepth = 0;
   const drop = $('#drop');
   const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
@@ -810,7 +799,6 @@
     if (!hasFiles(e)) return;
     e.preventDefault();
     if (dragDepth++ === 0) {
-      // pictures become the background, anything else goes to the mods
       const items = [...e.dataTransfer.items];
       const pictures = items.length > 0 && items.every(i => i.kind === 'file' && isImage(i));
       const dropHere = state.page === 'shaders'
@@ -1667,7 +1655,6 @@
     return n.slice(0, 16);
   }
 
-  // the client's roll: letters spin and settle from the left, one after another
   let rolling = 0, rollTarget = null;
   function finishRoll() {
     rolling++;
@@ -1820,7 +1807,7 @@
 
   function layoutRam() {
     max = Math.max(2, Math.round(sys.installed));
-    // the last gigabyte is never the game's: Windows needs somewhere to stand
+    // Reserve at least 1 GB for the OS.
     maxPick = Math.max(MIN_GB, max - 1);
     recLo = Math.min(4, Math.max(1.5, half(max * .35)));
     recHi = Math.min(8, max - 4);
@@ -1880,7 +1867,7 @@
   function ramInfo() {
     const info = $('#ramInfo');
     const gb = state.ram;
-    // what Windows itself has left: of what it can use, not of what is printed on the sticker
+    // Subtract from usable RAM, which excludes hardware-reserved memory.
     const left = half(sys.usable - gb);
     const free = sys.free == null ? '' : ` · свободно сейчас ${gbText(Math.max(0, Math.round(sys.free * 10) / 10))} ГБ`;
     if (gb < 2) {
@@ -1923,14 +1910,12 @@
     try {
       Object.assign(sys, await api.memory());
     } catch { /* keep the last reading */ }
-    // the sticks' own number came in: the scale follows it
     if (Math.round(sys.installed) !== Math.round(before)) {
       layoutRam();
       setRam(state.ram, false, true);
     }
     ramInfo();
   }
-  // what is free changes; while the settings are open, keep it current
   setInterval(() => { if (state.page === 'settings') readMemory(); }, 4000);
 
   // ------------------------------------------------------------------ switches, inputs, segmented, theme
@@ -2039,7 +2024,6 @@
     status('settings', 'check', `После запуска игры ${what}`, 'good');
   });
 
-  // the client's own themes, in its order and colours
   const THEMES = [
     ['Сакура', [244, 168, 190]], ['Вода', [149, 170, 255]], ['Кровь', [221, 127, 129]],
     ['Фиолетовая', [161, 127, 221]], ['Банановая', [221, 218, 127]], ['Малинка', [221, 127, 161]],
@@ -2353,7 +2337,7 @@
     if (kind !== 'custom' && !PANORAMAS[kind]) kind = 'sakura';
     picked = kind;
 
-    // a picture of one's own lies over the panorama; the panorama itself dips to black and back to change
+    // Overlay custom images; fade the panorama through black when switching it.
     world.classList.toggle('on', kind === 'custom');
     if (kind === 'custom') world.style.backgroundImage = `url("${customBg.url}")`;
     if (kind !== 'custom' && kind !== shownPano) {
@@ -2364,7 +2348,6 @@
       const out = panoCanvas.animate([{ opacity: 1 }, { opacity: 0 }], { duration: fade ? 260 : 0, easing: 'ease-in', fill: 'forwards' });
       Promise.all([out.finished, pano ? pano.load(kind) : Promise.resolve()]).then(() => { if (picked === kind) swap(); });
     } else if (pano && !fade) {
-      // the first picture of all fades in from black once it has loaded
       pano.load(shownPano).then(() => panoCanvas.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 600, easing: 'ease-out' }));
     }
     setParticles(kind === 'custom' ? 'petals' : PANORAMAS[kind].particles);
@@ -2565,7 +2548,7 @@
       return;
     }
     if (phase === 'running') {
-      // a second press within a few seconds: killing the game can cost an unsaved world
+      // Require a second press before killing the game to protect unsaved progress.
       if (Date.now() - stopArmed < 3500) {
         api.game.stop();
         playLabel.textContent = 'Закрываем…';
@@ -2701,7 +2684,6 @@
 
   // ------------------------------------------------------------------ the loader's own name and what it runs
 
-  // the consent question lives in the launcher's own style, not a system dialog
   function askAnalytics() {
     const el = $('#ask');
     el.hidden = false;
@@ -2776,7 +2758,6 @@
     setAccKind('offline');
 
     layoutRam();
-    // a first guess sits in the middle of what is recommended for this machine
     const ram = boot.settings.ram ?? Math.min(recHi, Math.max(recLo, 4));
     setRam(ram, false, true);
     if (boot.settings.ram == null) save({ ram: state.ram });
@@ -2866,7 +2847,7 @@
     await loadShelf('shaders');
   }
 
-  // a segmented control laid out while its page is hidden measures as nothing; measure it when it shows
+  // Hidden controls have zero width; measure after showing the page.
   new MutationObserver(() => $$('.page.on .segmented').forEach(placeSeg))
     .observe($('.content'), { subtree: true, attributes: true, attributeFilter: ['class'] });
 

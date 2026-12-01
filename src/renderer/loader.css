@@ -1,11 +1,5 @@
-/*
- * Vanilla++. Cherry-grove panorama under a shade on the left, and dark smoke glass with no borders.
- * Text is white at a few strengths; colour is spent on icons, switches and the one button the screen
- * wants pressed. The default accent is Japanese sakura.
- */
-
 :root {
-  /* the theme's accent, as an rgb triplet so it can take any alpha: sakura by default */
+  /* Space-separated RGB supports rgb(var(--accent) / alpha). */
   --accent: 244 168 190;
   --smoke: 22 12 16;
   --glass-a: .78;
@@ -73,7 +67,6 @@ svg.ic, .ic svg { width: 15px; height: 15px; fill: currentColor; flex: none; }
 
 .backdrop { position: absolute; inset: 0; overflow: hidden; }
 #pano { position: absolute; inset: 0; width: 100%; height: 100%; background: #000; }
-/* a picture of one's own, over the panorama */
 .world {
   position: absolute; inset: -34px;
   background: center / cover no-repeat;
@@ -135,7 +128,6 @@ svg.ic, .ic svg { width: 15px; height: 15px; fill: currentColor; flex: none; }
 }
 .hair { height: 1px; background: var(--hair); flex: none; }
 
-/* the menus' entrance: each piece slides in from the left a little after the one before it */
 .enter, .page.on .st {
   animation: rise .62s var(--ease) both;
   animation-delay: calc(var(--i, 0) * 55ms + 60ms);
@@ -158,7 +150,6 @@ svg.ic, .ic svg { width: 15px; height: 15px; fill: currentColor; flex: none; }
 .brand { height: 66px; display: grid; place-items: center; flex: none; }
 .logo {
   width: 44px; height: 44px;
-  /* the mark, multiplied by the theme colour */
   background: url(assets/logo.png) center / contain no-repeat, rgb(var(--accent));
   background-blend-mode: multiply;
   -webkit-mask: url(assets/logo.png) center / contain no-repeat;
@@ -218,7 +209,7 @@ svg.ic, .ic svg { width: 15px; height: 15px; fill: currentColor; flex: none; }
 
 /* ------------------------------------------------------------------ player faces */
 
-/* the face of the stock skin an offline name maps to, hat layer over it - as the game picks it */
+/* Overlay the hat layer on the offline player's default skin. */
 .face {
   --s: 30px;
   display: block;
@@ -246,7 +237,6 @@ svg.ic, .ic svg { width: 15px; height: 15px; fill: currentColor; flex: none; }
   opacity: 0; transform: translateX(-10px) scale(.992);
   transition: opacity .38s var(--ease), transform .45s var(--ease), visibility 0s .45s;
 }
-/* the list sinks under the status line instead of running into it */
 .pane::after {
   content: ''; position: absolute; left: 0; right: 12px; bottom: 0; height: 64px;
   border-radius: 0 0 var(--r-pane) var(--r-pane);
@@ -313,7 +303,6 @@ svg.ic, .ic svg { width: 15px; height: 15px; fill: currentColor; flex: none; }
 }
 .well .ic { color: var(--dim); transition: color .25s; }
 .well input { flex: 1; height: 100%; font-size: 13px; }
-/* no outline: the well lifts and takes a wash of the accent while it is being typed into */
 .well:focus-within { background: color-mix(in srgb, rgb(var(--accent)) 12%, rgb(255 255 255 / .09)); }
 .well:focus-within .ic { color: rgb(var(--accent)); }
 .well.bad { background: rgb(221 127 129 / .14); }
@@ -322,7 +311,6 @@ svg.ic, .ic svg { width: 15px; height: 15px; fill: currentColor; flex: none; }
 .well.tiny input { text-align: center; }
 .well input[readonly] { color: var(--soft); cursor: default; }
 
-/* the reference's switch: off, a lone pale dot; on, the dot slides right over an accent track */
 .switch {
   position: relative; width: 32px; height: 19px; flex: none;
   border-radius: 10px;
@@ -532,7 +520,6 @@ svg.ic, .ic svg { width: 15px; height: 15px; fill: currentColor; flex: none; }
 .lock { width: 30px; display: grid; place-items: center; color: var(--faint); }
 .lock svg { width: 14px; height: 14px; fill: currentColor; }
 
-/* a row that just arrived, or that something was just done to: a wash of the accent fading, a light passing */
 .flash { position: absolute; inset: 0; background: rgb(var(--accent)); opacity: 0; pointer-events: none; border-radius: inherit; }
 .shine {
   position: absolute; top: 0; bottom: 0; left: 0; width: 45%;
@@ -541,7 +528,6 @@ svg.ic, .ic svg { width: 15px; height: 15px; fill: currentColor; flex: none; }
 }
 .list-empty { padding: 40px 0; text-align: center; color: var(--dim); font-size: 12.5px; }
 
-/* the status line: what just happened, its action's icon on a small chip */
 .status {
   position: absolute; left: 22px; right: 22px; bottom: 16px; height: 24px;
   display: flex; align-items: center; gap: 9px;
@@ -826,7 +812,6 @@ svg.ic, .ic svg { width: 15px; height: 15px; fill: currentColor; flex: none; }
 .drop-title { font-size: 18px; font-weight: 500; }
 .drop-sub { margin-top: 6px; font-size: 12px; color: var(--dim); }
 
-/* the analytics consent question: a dimmed window with one glass card in the middle */
 .ask {
   position: fixed; inset: 0; z-index: 60;
   display: grid; place-items: center;
@@ -864,7 +849,7 @@ svg.ic, .ic svg { width: 15px; height: 15px; fill: currentColor; flex: none; }
 
 /* ------------------------------------------------------------------ the real window */
 
-/* the app's window is exactly the loader: no stage around it, the system rounds its corners */
+/* Electron supplies the window corners; hide the browser preview frame. */
 body.app .stage { background: #08080a; }
 body.app .window { left: 0; top: 0; transform: none; border-radius: 0; box-shadow: none; }
 .proto { text-transform: none; letter-spacing: .02em; font-weight: 500; }
@@ -1041,7 +1026,6 @@ body.app .window { left: 0; top: 0; transform: none; border-radius: 0; box-shado
 .icon-btn.accept:hover { background: rgb(var(--accent) / .18); color: var(--accent-text); }
 .nav .count.alert { color: var(--accent-text); font-weight: 600; }
 
-/* the play button while there is no subscription */
 .play.locked { background: rgb(var(--smoke) / .8); backdrop-filter: blur(30px); color: var(--soft); }
 .play.locked .ic { color: var(--warn); }
 .play.locked:hover { background: color-mix(in srgb, rgb(var(--smoke)) 70%, white); box-shadow: none; color: var(--bright); }
@@ -1551,5 +1535,4 @@ body.app .window { left: 0; top: 0; transform: none; border-radius: 0; box-shado
   animation-duration: 0.38s;
   animation-timing-function: cubic-bezier(.2, .8, .2, 1);
 }
-
 

@@ -131,7 +131,7 @@ async function setEnabled(root, file, on) {
   await fsp.rename(from, to);
 }
 
-// Removed mods wait in launcher/removed until the loader closes, so «Вернуть» can bring them back
+// Stage removed mods for Undo; emptyTrash handles disposal.
 async function remove(root, file) {
   const base = safeName(file);
   const dir = modsDir(root);

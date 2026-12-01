@@ -217,8 +217,7 @@ function depsFromIndex(index) {
   return out;
 }
 
-// A minimal fabric-style version range check. Unknown shapes always count as
-// satisfied: the sweep must never remove a jar on a guess.
+// Parse numeric Minecraft version components for dependency comparisons.
 function mcVersionParts(version) {
   const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(String(version).trim());
   return m ? [+m[1], +m[2] || 0, +m[3] || 0] : null;
@@ -266,9 +265,7 @@ function rangeSatisfied(parts, declaration) {
   return false;
 }
 
-// After a pack update, jars the pack dropped (and never told pack.json about)
-// keep sitting in mods/. A jar that declares itself tied to another Minecraft
-// version goes to launcher/removed; anything without a declaration stays.
+// Check unmanaged JARs against depends.minecraft; exempt index and override paths.
 async function sweepIncompatible(root, mc, keepPaths, overridesList) {
   const safe = new Set(keepPaths);
   for (const rel of overridesList || []) if (/^mods\//.test(rel)) safe.add(rel);
@@ -352,8 +349,7 @@ async function installIndex(root, mrpackPath, { signal, report, previous, label 
   for (const file of previous?.files || []) {
     try { prevPaths.add(safeRel(file.path)); } catch { /* a saved path must not escape the game folder */ }
   }
-  // pack.json of an older launcher only recorded the downloadable files; the cached
-  // mrpack of the previous version lists everything that pack ever placed on disk.
+  // Recover index paths omitted by older pack.json files from the cached mrpack.
   if (previous?.versionId) {
     try {
       const oldPack = path.join(root, 'launcher', 'mrpack', `${previous.versionId}.mrpack`);
@@ -369,7 +365,7 @@ async function installIndex(root, mrpackPath, { signal, report, previous, label 
     for (const rel of prevPaths) {
       if (nextPaths.has(rel)) continue;
       await fsp.rm(path.join(root, ...rel.split('/')), { force: true }).catch(() => {});
-      // A mod the player switched off lives on as .disabled; both halves must go.
+      // Disabled mods use the .jar.disabled suffix.
       if (/\.jar$/i.test(rel)) {
         await fsp.rm(path.join(root, ...(`${rel}.disabled`).split('/')), { force: true }).catch(() => {});
       }
@@ -589,8 +585,7 @@ async function sync(root, config, { signal, report } = {}) {
     versionId,
     versionNumber,
     name: version.name || versionNumber,
-    // Every path the pack lists, not just the downloadable ones: the removal
-    // sweep of later updates must know about files it never downloaded itself.
+    // Record all index paths so future updates can clean up obsolete files.
     files: applied.index.files.map(f => {
       try { return { path: safeRel(f.path), sha1: f.hashes?.sha1 || '' }; } catch { return null; }
     }).filter(Boolean),
