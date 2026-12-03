@@ -8,6 +8,41 @@ const { Readable, Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 const { fetchWithRetry, sha1File } = require('./util');
 
+async function downloadFile(url, file, { sha1, sha256, size, signal, onBytes, attempts = 1 } = {}) {
+  const dir = path.dirname(file);
+  await fsp.mkdir(dir, { recursive: true });
+  const tmp = path.join(dir, `.download-${crypto.randomUUID()}.part`);
+  const checksum = sha256 || sha1;
+  for (let attempt = 1; ; attempt++) {
+    let got = 0;
+    try {
+      const res = await fetchWithRetry(url, { signal });
+      const hash = checksum ? crypto.createHash(sha256 ? 'sha256' : 'sha1') : null;
+      const counter = new Transform({
+        transform(chunk, _enc, done) {
+          if (size != null && got + chunk.length > size) return done(new Error(`Размер файла не совпал: ${path.basename(file)}`));
+          got += chunk.length;
+          hash?.update(chunk);
+          onBytes?.(chunk.length);
+          done(null, chunk);
+        },
+      });
+      await pipeline(Readable.fromWeb(res.body), counter, fs.createWriteStream(tmp), { signal });
+      if (size != null && got !== size) throw new Error(`Размер файла не совпал: ${path.basename(file)}`);
+      if (hash && hash.digest('hex') !== checksum.toLowerCase()) {
+        throw new Error(`Контрольная сумма не сошлась: ${path.basename(file)}`);
+      }
+      signal?.throwIfAborted();
+      await fsp.rename(tmp, file);
+      return got;
+    } catch (e) {
+      await fsp.rm(tmp, { force: true }).catch(() => {});
+      if (got) onBytes?.(-got);
+      if (attempt === attempts || signal?.aborted) throw e;
+    }
+  }
+}
+
 // A task is { url, file, sha1?, size?, deep? }. A file already on disk counts as good when its size matches,
 // and, for a deep task, its sha1 too; whatever is downloaded is always checked against its sha1.
 class Downloader {
@@ -76,42 +111,16 @@ class Downloader {
   }
 
   async fetchOne(task, state) {
-    let lastError;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      let got = 0;
-      try {
-        await fsp.mkdir(path.dirname(task.file), { recursive: true });
-        const res = await fetchWithRetry(task.url, { signal: this.signal });
-        const hash = crypto.createHash('sha1');
-        const tmp = task.file + '.part';
-        const counter = new Transform({
-          transform: (chunk, _enc, done) => {
-            hash.update(chunk);
-            got += chunk.length;
-            state.done += chunk.length;
-            this.report(state);
-            done(null, chunk);
-          },
-        });
-        await pipeline(Readable.fromWeb(res.body), counter, fs.createWriteStream(tmp), { signal: this.signal });
-        const digest = hash.digest('hex');
-        if (task.sha1 && digest !== task.sha1) {
-          await fsp.rm(tmp, { force: true });
-          throw new Error(`Контрольная сумма не сошлась: ${path.basename(task.file)}`);
-        }
-        await fsp.rename(tmp, task.file);
-        if (task.size == null) state.total += got;
-        else state.done += task.size - got;
-        state.files++;
+    const got = await downloadFile(task.url, task.file, {
+      sha1: task.sha1, size: task.size, signal: this.signal, attempts: 3,
+      onBytes: n => {
+        state.done += n;
         this.report(state);
-        return;
-      } catch (e) {
-        state.done -= got;
-        lastError = e;
-        if (this.signal?.aborted) throw e;
-      }
-    }
-    throw lastError;
+      },
+    });
+    if (task.size == null) state.total += got;
+    state.files++;
+    this.report(state);
   }
 
   report(state, force) {
@@ -143,4 +152,4 @@ class Downloader {
   }
 }
 
-module.exports = { Downloader };
+module.exports = { Downloader, downloadFile };

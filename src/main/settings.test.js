@@ -69,6 +69,26 @@ test('without a keyring the tokens are dropped instead of written in the clear',
   assert.equal(parsed.accounts[0].refreshToken, undefined);
 });
 
+test('an unavailable keyring leaves the profile usable and preserves the encrypted tokens across saves', async t => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'vpp-locked-settings-'));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'settings.json');
+  const data = { accounts: [{ id: 'msa:one', type: 'microsoft', name: 'Player', refreshToken: 'secret' }] };
+  const payload = writePayload(data, box);
+  await fsp.writeFile(file, payload);
+  const settings = new Settings(file);
+  assert.equal(settings.get().accounts[0].refreshToken, undefined);
+  assert.equal(settings.view().accountSecrets, undefined);
+  settings.update({ themeMode: 'light' });
+  assert.equal(settings.flush(), true);
+  const saved = await fsp.readFile(file, 'utf8');
+  assert.equal(JSON.parse(saved).accountSecrets, JSON.parse(payload).accountSecrets);
+  assert.equal(JSON.parse(unwrapPayload(saved, box)).accounts[0].refreshToken, 'secret');
+  assert.equal(JSON.parse(saved).themeMode, 'light');
+  const locked = { decryptString: () => { throw new Error('locked'); } };
+  assert.equal(unwrapPayload(saved, locked), saved);
+});
+
 test('server lists are shape-checked before they reach the network layer', async t => {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'vpp-servers-'));
   t.after(() => fsp.rm(root, { recursive: true, force: true }));

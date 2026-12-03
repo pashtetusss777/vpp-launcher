@@ -71,7 +71,7 @@ async function readEntry(zip, name, maxBytes = 4 * 1048576) {
   }
 }
 
-async function readModInfo(file) {
+async function readModInfo(file, { withIcon = true } = {}) {
   const zip = await openZip(file);
   const raw = await readEntry(zip, 'fabric.mod.json');
   if (!raw) return null;
@@ -82,6 +82,7 @@ async function readModInfo(file) {
   } catch {
     return null;
   }
+  if (!withIcon) return { info, icon: null };
   let icon = null;
   const iconPath = typeof info.icon === 'string' ? info.icon : info.icon && typeof info.icon === 'object'
     ? Object.entries(info.icon).sort((a, b) => Math.abs(+a[0] - 64) - Math.abs(+b[0] - 64))[0]?.[1] : null;

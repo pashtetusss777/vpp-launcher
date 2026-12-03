@@ -2,6 +2,7 @@
 
 const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const { spawn } = require('child_process');
+const { randomUUID } = require('crypto');
 const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
@@ -14,6 +15,7 @@ const packs = require('./packs');
 const catalog = require('./catalog');
 const mrpack = require('./mrpack');
 const game = require('./game');
+const client = require('./client');
 const { ping } = require('./ping');
 const auth = require('./auth');
 const updater = require('./updater');
@@ -142,8 +144,11 @@ function screenshotMode() {
 
 async function builtinMods() {
   const root = gameRoot();
-  const apiFile = path.join(root, 'launcher', `fabric-api-${config.fabricApi}.jar`);
-  const api = { id: 'fabric-api', name: 'Fabric API', version: config.fabricApi, size: 0 };
+  const active = mrpack.effectiveConfig(config, await mrpack.loadState(root));
+  const version = await client.builtinFabricApi(root, active);
+  if (!version) return [];
+  const apiFile = client.fabricApiPath(root, version);
+  const api = { id: 'fabric-api', name: 'Fabric API', version, size: 0 };
   if (await exists(apiFile)) api.size = (await fsp.stat(apiFile)).size;
   return [api];
 }
@@ -226,6 +231,7 @@ async function launch(server) {
   session.server = server || null;
   setPhase('busy');
   try {
+    game.checkedJvmArgs(s.jvmArgs);
     if (account.type === 'ely' || account.type === 'microsoft') {
       send('game:progress', { stage: 'meta', text: 'Проверяем сессию аккаунта' });
       account = rememberAccount(await auth.freshen(account));
@@ -244,9 +250,11 @@ async function launch(server) {
         enabled: true,
         project: mrpack.projectId(config),
         local: { versionId: synced.versionId, versionNumber: synced.versionNumber },
-        remote: { versionId: synced.versionId, versionNumber: synced.versionNumber },
-        upToDate: true,
+        remote: synced.offline ? null : { versionId: synced.versionId, versionNumber: synced.versionNumber },
+        upToDate: !synced.offline,
+        offline: synced.offline,
         updated: synced.updated,
+        swept: synced.swept,
         dependencies: synced.state?.dependencies || {},
         minecraft: launchConfig.minecraft,
         fabricLoader: launchConfig.fabricLoader,
@@ -260,6 +268,10 @@ async function launch(server) {
       report: p => send('game:progress', p),
     });
     if (s.discreteGpu !== false) await gpupref.preferDiscrete(prepared.javaPath);
+    const gpu = process.platform === 'linux' && s.discreteGpu !== false
+      ? await analytics.gpuOf(settings, analytics.defaultGpuDetector())
+      : '';
+    abort.signal.throwIfAborted();
     send('game:progress', {
       stage: 'launch',
       text: server ? `Подключение к ${server}` : `Запуск Minecraft ${launchConfig.minecraft}`,
@@ -271,7 +283,7 @@ async function launch(server) {
     let started;
     try {
       started = await game.start({
-        root, prepared, settings: s, account: game.accountFor(account), server, detached: true, stdio: out,
+        root, prepared, settings: s, account: game.accountFor(account), server, detached: true, stdio: out, gpu,
       });
     } finally {
       fs.closeSync(out);
@@ -290,7 +302,7 @@ async function launch(server) {
     started.child.on('exit', code => onExit(code).catch(() => {}));
     if (close) {
       started.child.unref();
-      // Allow the session_end request to finish before quitting.
+      // Give the launch event time to send. A closed launcher can't report the game exit.
       setTimeout(() => app.quit(), 1500);
     } else if (s.afterLaunch === 'hide' && win) {
       setTimeout(() => win && win.minimize(), 1200);
@@ -619,11 +631,14 @@ async function setBackground(file) {
   if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) throw new Error('Нужна картинка PNG, JPG или WebP');
   const dir = path.join(app.getPath('userData'), 'backgrounds');
   await fsp.mkdir(dir, { recursive: true });
-  for (const n of await fsp.readdir(dir)) await fsp.rm(path.join(dir, n), { force: true });
-  const target = path.join(dir, `custom-${Date.now()}${ext}`);
-  await fsp.copyFile(file, target);
+  const target = path.join(dir, `custom-${randomUUID()}${ext}`);
+  await fsp.copyFile(file, target, fs.constants.COPYFILE_EXCL);
   const name = path.basename(file, path.extname(file));
+  const previous = settings.get().customBackground?.file;
   settings.update({ customBackground: { file: target, name }, background: 'custom' });
+  if (settings.flush() && typeof previous === 'string' && path.dirname(previous) === dir && path.basename(previous).startsWith('custom-')) {
+    await fsp.rm(previous, { force: true }).catch(() => {});
+  }
   return { url: pathToFileURL(target).href, name };
 }
 
@@ -650,7 +665,7 @@ async function installProject(source, kind, projectId, seen, versionId, context)
   const tmp = path.join(dir, packs.safeName(file.filename));
   const names = [];
   try {
-    await catalog.download(file.url, tmp, file.sha1);
+    await catalog.download(file.url, tmp, file);
     if (kind === 'mod') {
       const [result] = await mods.add(root, mc, [tmp]);
       if (result?.error && !result.builtin) throw new Error(result.error);
@@ -702,7 +717,7 @@ function registerIpc() {
     const allowed = { ...patch };
     // Accounts, consent and analytics-owned fields change only through their own handlers.
     for (const key of ['accounts', 'current', 'lastLaunch', 'analytics', 'consentAsked', 'clientId', 'gpu',
-      'gameDir', 'javaPath', 'jvmArgs', 'customBackground']) delete allowed[key];
+      'gameDir', 'javaPath', 'jvmArgs', 'customBackground', 'gpuAt']) delete allowed[key];
     settings.update(allowed);
     return settings.view();
   });
@@ -798,12 +813,10 @@ function registerIpc() {
     return settings.view();
   });
   handle('java:args', text => {
-    const value = String(text || '').trim();
-    // Flags that load code into the JVM would turn a saved setting into persistent code execution.
-    if (/(?:^|\s)-(?:javaagent|agentlib|agentpath|xbootclasspath|bootclasspath|Xrun)|OnOutOfMemoryError/i.test(value)) {
-      throw new Error('Аргументы, подгружающие код в игру, запрещены');
-    }
-    return settings.update({ jvmArgs: value.slice(0, 2000) });
+    const value = String(text || '').trim().slice(0, 2000);
+    game.checkedJvmArgs(value);
+    settings.update({ jvmArgs: value });
+    return settings.view();
   });
   handle('java:path', async file => {
     file = String(file || '').trim();

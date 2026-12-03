@@ -79,6 +79,20 @@ async function fetchJson(url, options) {
   return res.json();
 }
 
+async function modrinth(pathname, { signal } = {}) {
+  const timeout = AbortSignal.timeout(10000);
+  try {
+    return await fetchJson(`https://api.modrinth.com/v2${pathname}`, {
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+  } catch (e) {
+    signal?.throwIfAborted();
+    const text = e.status === 429 ? 'Modrinth просит подождать минуту'
+      : e.status === 404 ? 'Modrinth не нашёл этот проект' : 'Modrinth не ответил';
+    throw new Error(text, { cause: e });
+  }
+}
+
 async function fetchText(url, options) {
   const res = await fetchWithRetry(url, options);
   return res.text();
@@ -153,6 +167,6 @@ function formatBytes(bytes) {
 }
 
 module.exports = {
-  USER_AGENT, exists, readJson, readTail, writeJson, sha1File, fetchWithRetry, fetchJson, fetchText, cachedJson,
+  USER_AGENT, exists, readJson, readTail, writeJson, sha1File, fetchWithRetry, fetchJson, fetchText, cachedJson, modrinth,
   mavenPath, mavenKey, osName, rulesAllow, formatBytes,
 };

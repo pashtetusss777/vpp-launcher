@@ -29,7 +29,7 @@
 ## What it does
 
 - **One-click play.** The launcher downloads Minecraft, Fabric and Mojang's Java by itself and picks the version and memory your machine needs.
-- **The server modpack.** The pack lives on Modrinth and syncs on every launch. It does not wipe your game settings.
+- **The server modpack.** The launcher checks Modrinth for updates on launch and uses the installed pack if Modrinth is unavailable. Updates can apply new defaults, but settings files dropped from the pack stay on disk.
 - **Mod catalog.** Search on Modrinth and CurseForge, with categories, versions and dependencies. Every download is checked against sha1 and sha256.
 - **Resource packs and shaders.** One toggle each. Iris for shaders gets installed on its own if it is missing.
 - **Accounts.** Microsoft, Ely.by, or a plain nickname for servers that allow it. Skins can be changed right in the launcher.
@@ -62,7 +62,7 @@ Only with explicit consent: the question shows up once on first launch, and the 
 | Game session durations, exit code, whether it crashed | The contents of your folders and files |
 | A random installation id, not linked to a person | Anything else |
 
-The data lands in the server's Supabase table; only the launcher itself can write there. The schema and sample reports live in [`docs/analytics.sql`](docs/analytics.sql).
+The server stores the data in Supabase. Any client with the public key can add rows; the table policy prevents it from reading or changing them. See [`docs/analytics.sql`](docs/analytics.sql) for the schema and sample reports.
 
 The launcher can also ask Windows to run the game on the discrete GPU: a standard per-user registry entry (one value for our Java), removed when the settings toggle is turned off. This choice never reaches analytics.
 
@@ -71,7 +71,7 @@ The launcher can also ask Windows to run the game on the discrete GPU: a standar
 ```sh
 npm ci         # dependencies, Node 22+ required
 npm start      # run from source
-npm test       # 51 regression tests, no network and no game launch
+npm test       # tests without external network access or launching Minecraft
 npm run dist   # builds for the current platform
 ```
 

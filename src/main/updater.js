@@ -1,14 +1,12 @@
 'use strict';
 
-const crypto = require('crypto');
 const fs = require('fs');
 const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
-const { Readable, Transform } = require('stream');
-const { pipeline } = require('stream/promises');
 const { fetchWithRetry } = require('./util');
+const { downloadFile } = require('./download');
 
 const VERSION = require('../../package.json').version;
 
@@ -113,45 +111,16 @@ async function latest(config, beta) {
 }
 
 async function download(info, dir, onProgress) {
-  await fsp.mkdir(dir, { recursive: true });
   const dest = path.join(dir, info.name);
-  const tmp = dest + '.part';
-  const res = await fetchWithRetry(info.url);
-  const total = info.size || Number(res.headers.get('content-length')) || 0;
   let done = 0;
-  const counter = new Transform({
-    transform(chunk, _enc, cb) {
-      done += chunk.length;
-      onProgress?.({ done, total: total || done });
-      cb(null, chunk);
+  await downloadFile(info.url, dest, {
+    sha256: info.sha256, size: info.size || undefined,
+    onBytes: n => {
+      done += n;
+      onProgress?.({ done, total: info.size || done });
     },
   });
-  await pipeline(Readable.fromWeb(res.body), counter, fs.createWriteStream(tmp));
-  const st = await fsp.stat(tmp);
-  if (info.size > 0 && st.size !== info.size) {
-    await fsp.rm(tmp, { force: true });
-    throw new Error('Размер обновления не совпал');
-  }
-  if (info.sha256) {
-    const got = await sha256File(tmp);
-    if (got !== info.sha256) {
-      await fsp.rm(tmp, { force: true });
-      throw new Error('Контрольная сумма обновления не сошлась');
-    }
-  }
-  await fsp.rm(dest, { force: true });
-  await fsp.rename(tmp, dest);
   return dest;
-}
-
-function sha256File(file) {
-  return new Promise((resolve, reject) => {
-    const hash = crypto.createHash('sha256');
-    fs.createReadStream(file)
-      .on('data', chunk => hash.update(chunk))
-      .on('error', reject)
-      .on('end', () => resolve(hash.digest('hex')));
-  });
 }
 
 function extract(archive, dest) {

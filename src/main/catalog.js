@@ -1,17 +1,11 @@
 'use strict';
 
-const fs = require('fs');
-const fsp = require('fs/promises');
 const path = require('path');
-const crypto = require('crypto');
-const { Readable, Transform } = require('stream');
-const { pipeline } = require('stream/promises');
-const { fetchJson, fetchWithRetry, readJson, writeJson, exists } = require('./util');
+const { modrinth, readJson, writeJson, exists } = require('./util');
+const { downloadFile } = require('./download');
 const mods = require('./mods');
 const packs = require('./packs');
 const { request: curse, fileUrl: curseUrl } = require('./curseforge');
-
-const MODRINTH = 'https://api.modrinth.com/v2';
 
 const KINDS = {
   mod: { modrinth: 'mod', curse: 6, loader: true },
@@ -63,16 +57,6 @@ function httpsIcon(url) {
 
 function contentDir(root, kind) {
   return kind === 'mod' ? mods.modsDir(root) : packs.contentDir(root, kind);
-}
-
-async function modrinth(pathname) {
-  try {
-    return await fetchJson(MODRINTH + pathname);
-  } catch (e) {
-    if (e.status === 429) throw new Error('Modrinth просит подождать минуту');
-    if (e.status === 404) throw new Error('Modrinth не нашёл этот проект');
-    throw new Error('Modrinth не ответил');
-  }
 }
 
 async function known(root) {
@@ -340,27 +324,9 @@ async function resolve(source, kind, projectId, mc, versionId) {
   throw new Error('Неизвестный каталог');
 }
 
-async function download(url, file, sha1) {
+async function download(url, file, { sha1, size } = {}) {
   if (!/^https:\/\//.test(url)) throw new Error('Ссылка на файл не подходит');
-  const res = await fetchWithRetry(url);
-  await fsp.mkdir(path.dirname(file), { recursive: true });
-  const tmp = file + '.part';
-  const hash = crypto.createHash('sha1');
-  const hasher = new Transform({
-    transform(chunk, _enc, cb) {
-      hash.update(chunk);
-      cb(null, chunk);
-    },
-  });
-  try {
-    await pipeline(Readable.fromWeb(res.body), hasher, fs.createWriteStream(tmp));
-    if (sha1 && hash.digest('hex') !== sha1.toLowerCase()) throw new Error('Файл скачался с ошибкой');
-    await fsp.rm(file, { force: true });
-    await fsp.rename(tmp, file);
-  } catch (e) {
-    await fsp.rm(tmp, { force: true }).catch(() => {});
-    throw e;
-  }
+  await downloadFile(url, file, { sha1, size: size || undefined });
 }
 
 module.exports = { search, project, resolve, download, remember, modFilter };

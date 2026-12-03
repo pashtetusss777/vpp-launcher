@@ -1,6 +1,7 @@
 'use strict';
 
 const fsp = require('fs/promises');
+const { constants } = require('fs');
 const path = require('path');
 const { readModInfo } = require('./zip');
 const { safeName } = require('./packs');
@@ -27,22 +28,55 @@ function describe(info, fallbackName) {
   };
 }
 
-// Whether the mod says it is for another Minecraft than ours; anything it does not say is taken as fine
-function versionWarning(wanted, mc) {
-  if (!wanted) return null;
-  const list = Array.isArray(wanted) ? wanted : [wanted];
-  const text = list.join(' ');
-  if (/\*|26\.|>=\s*1\.2\d/.test(text) || text.includes(mc)) return null;
-  const shown = text.match(/\d+\.\d+(\.\d+)?/);
-  return shown ? `для ${shown[0]}` : null;
+function versionParts(version) {
+  const parts = version.split('.').map(Number);
+  while (parts.length < 3) parts.push(0);
+  return parts;
+}
+
+function matchesClause(parts, clause) {
+  if (clause === '*') return true;
+  const m = /^(>=|<=|>|<|=|\^|~)?(\d+(?:\.\d+){0,2})(\.[xX*])?$/.exec(clause);
+  if (!m) return null;
+  const [, op = '=', version, wildcard] = m;
+  const target = versionParts(version);
+  if (target.some(n => n > 2147483647)) return null;
+  const [major, minor, patch] = parts.map((n, i) => n - target[i]);
+  const cmp = major || minor || patch;
+  if (wildcard) {
+    if (op !== '=' || version.split('.').length === 3) return null;
+    return major === 0 && (!version.includes('.') || minor === 0);
+  }
+  switch (op) {
+    case '>=': return cmp >= 0;
+    case '<=': return cmp <= 0;
+    case '>': return cmp > 0;
+    case '<': return cmp < 0;
+    case '^': return major === 0 && cmp >= 0;
+    case '~': return major === 0 && minor === 0 && cmp >= 0;
+    default: return cmp === 0;
+  }
+}
+
+function minecraftIncompatible(declaration, mc) {
+  // Only act on stable releases and predicates we can evaluate completely.
+  if (typeof mc !== 'string' || !/^\d+\.\d+(?:\.\d+)?$/.test(mc)) return false;
+  const parts = versionParts(mc);
+  if (parts.some(n => n > 2147483647)) return false;
+  const items = Array.isArray(declaration) ? declaration : [declaration];
+  return items.length > 0 && items.every(item => {
+    if (typeof item !== 'string') return false;
+    const matches = item.trim().split(/ +/).map(clause => matchesClause(parts, clause));
+    return !matches.includes(null) && matches.includes(false);
+  });
 }
 
 async function inspect(file, mc) {
   const stat = await fsp.stat(file);
   const key = `${file}|${stat.size}|${stat.mtimeMs}`;
   const name = path.basename(file);
-  const enabled = name.endsWith('.jar');
-  const base = name.replace(/\.disabled$/, '');
+  const enabled = /\.jar$/i.test(name);
+  const base = name.replace(/\.disabled$/i, '');
   if (!cache.has(key)) {
     let entry;
     try {
@@ -56,7 +90,8 @@ async function inspect(file, mc) {
   const entry = cache.get(key);
   return {
     ...entry, file: base, enabled, size: stat.size,
-    warn: !entry.fabric ? (entry.broken ? 'повреждён' : 'не Fabric') : versionWarning(entry.minecraft, mc),
+    warn: !entry.fabric ? (entry.broken ? 'повреждён' : 'не Fabric')
+      : minecraftIncompatible(entry.minecraft, mc) ? `не для ${mc}` : null,
   };
 }
 
@@ -124,11 +159,30 @@ async function add(root, mc, files) {
 }
 
 async function setEnabled(root, file, on) {
-  const name = safeName(file);
+  if (typeof file !== 'string' || /[\\/:\0]/.test(file) || !/\.jar$/i.test(file)) {
+    throw new Error('Некорректное имя файла');
+  }
+  const name = file;
   const dir = modsDir(root);
   const from = path.join(dir, on ? name + '.disabled' : name);
   const to = path.join(dir, on ? name : name + '.disabled');
-  await fsp.rename(from, to);
+  await moveMod(from, to);
+}
+
+async function moveMod(from, to) {
+  try {
+    await fsp.link(from, to);
+  } catch (e) {
+    if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK'].includes(e.code)) throw e;
+    await fsp.copyFile(from, to, constants.COPYFILE_EXCL);
+  }
+  try {
+    await fsp.unlink(from);
+  } catch (e) {
+    if (e.code === 'ENOENT') return;
+    await fsp.unlink(to).catch(() => {});
+    throw e;
+  }
 }
 
 // Stage removed mods for Undo; emptyTrash handles disposal.
@@ -155,18 +209,14 @@ async function emptyTrash(root, moveToRecycleBin) {
   const trash = trashDir(root);
   let names = [];
   try {
-    names = await fsp.readdir(trash);
+    names = await fsp.readdir(trash, { withFileTypes: true });
   } catch {
     return;
   }
-  for (const n of names) {
-    const file = path.join(trash, n);
-    try {
-      await moveToRecycleBin(file);
-    } catch {
-      await fsp.rm(file, { force: true }).catch(() => {});
-    }
+  for (const entry of names) {
+    if (!entry.isFile() || !/\.jar(?:\.disabled)?$/i.test(entry.name)) continue;
+    try { await moveToRecycleBin(path.join(trash, entry.name)); } catch { /* keep the mod for recovery */ }
   }
 }
 
-module.exports = { list, add, setEnabled, remove, restore, emptyTrash, modsDir, inspect };
+module.exports = { list, add, setEnabled, moveMod, remove, restore, emptyTrash, modsDir, inspect, minecraftIncompatible };

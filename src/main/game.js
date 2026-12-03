@@ -38,14 +38,16 @@ async function prepare({ root, config, settings, account, signal, report }) {
     runtime = await java.runtimeTasks(root, version.javaVersion, signal);
   }
 
-  const fabricApi = await client.fabricApiTask(root, config.fabricApi, signal);
+  const apiVersion = await client.builtinFabricApi(root, config);
+  const fabricApi = apiVersion ? await client.fabricApiTask(root, apiVersion, signal) : null;
   let authlib = null;
   if (account?.type === 'ely') {
     stage('meta', 'Получаем authlib-injector');
     authlib = await ensureAuthlib(root, signal);
   }
 
-  const all = [...vanilla, ...fabric, ...assets, ...(runtime ? runtime.tasks : []), fabricApi];
+  const all = [...vanilla, ...fabric, ...assets, ...(runtime ? runtime.tasks : [])];
+  if (fabricApi) all.push(fabricApi);
   const downloader = new Downloader({
     concurrency: 10, signal, seeds: seedDirs(root),
     onProgress: p => stage('download', 'Загрузка', { done: p.done, total: p.total, files: p.files, count: p.count }),
@@ -55,7 +57,7 @@ async function prepare({ root, config, settings, account, signal, report }) {
   });
   if (missing.length) await downloader.run(missing);
   if (runtime) await java.markExecutable(runtime.executables);
-  await removeStale(path.dirname(fabricApi.file), [path.basename(fabricApi.file), path.basename(fabricApi.file) + '.sha1']);
+  if (fabricApi) await removeStale(path.dirname(fabricApi.file), [path.basename(fabricApi.file), path.basename(fabricApi.file) + '.sha1']);
 
   return {
     version, profile, vanilla, fabric, runtime, fabricApi, authlib,
@@ -93,12 +95,26 @@ async function removeStale(dir, keep) {
   }
 }
 
-function splitArgs(text) {
-  const out = [];
-  const re = /"([^"]*)"|(\S+)/g;
-  let m;
-  while ((m = re.exec(text || ''))) out.push(m[1] ?? m[2]);
-  return out;
+function checkedJvmArgs(text) {
+  text = String(text || '');
+  if ((text.match(/"/g)?.length || 0) % 2 !== 0 || text.includes('\0')) {
+    throw new Error('Проверьте кавычки и символы в аргументах Java');
+  }
+  const args = (text.match(/(?:[^\s"]+|"[^"]*")+/g) || []).map(arg => arg.replace(/"/g, ''));
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (/^--(?:add-opens|add-exports|add-reads|add-modules|limit-modules|enable-native-access)$/.test(arg)
+      && args[i + 1] && !/^[-@]/.test(args[i + 1])) {
+      i++;
+      continue;
+    }
+    if (!arg.startsWith('-') || /^-(?:javaagent|agentlib|agentpath|xbootclasspath|bootclasspath|xrun|xx:(?:onerror|onoutofmemoryerror|flags)(?:=|$))/i.test(arg)
+      || /^(?:-jar|-cp|-classpath|-p|-m|--)(?:=|$)/.test(arg)
+      || /^--(?:class-path|module-path|upgrade-module-path|patch-module|module)(?:=|$)/.test(arg)) {
+      throw new Error('Недопустимый аргумент Java. Уберите файлы аргументов и параметры запуска стороннего кода.');
+    }
+  }
+  return args;
 }
 
 function buildCommand({ root, prepared, settings, account, server }) {
@@ -138,7 +154,7 @@ function buildCommand({ root, prepared, settings, account, server }) {
   const jvm = [
     `-Xmx${ramMb}M`,
     `-Xms${Math.min(ramMb, 1024)}M`,
-    ...splitArgs(settings.jvmArgs),
+    ...checkedJvmArgs(settings.jvmArgs),
   ];
   if (account.ely && prepared.authlib) jvm.unshift(`-javaagent:${prepared.authlib}=https://authserver.ely.by`);
   if (extraMods.length) jvm.push(`-Dfabric.addMods=${extraMods.join(path.delimiter)}`);
@@ -158,19 +174,16 @@ function buildCommand({ root, prepared, settings, account, server }) {
   return { java: prepared.javaPath, args: [...jvm, profile.mainClass || version.mainClass, ...game], cwd: gameDir, nativesDir };
 }
 
-async function start({ root, prepared, settings, account, server, detached, stdio }) {
+async function start({ root, prepared, settings, account, server, detached, stdio, gpu }) {
   const command = buildCommand({ root, prepared, settings, account, server });
   await fsp.mkdir(command.nativesDir, { recursive: true });
   for (const sub of ['java', 'jna', 'lwjgl', 'netty']) await fsp.mkdir(path.join(command.nativesDir, sub), { recursive: true });
   if (!await exists(command.java)) throw new Error(`Java не найдена: ${command.java}`);
   const env = { ...process.env };
   // Hybrid laptops on Linux need the PRIME offload variables to reach the NVIDIA card.
-  if (process.platform === 'linux' && settings.discreteGpu !== false) {
-    const gpu = await require('./analytics').gpuOf(settings, require('./analytics').defaultGpuDetector());
-    if (/nvidia/i.test(gpu)) {
-      env.__NV_PRIME_RENDER_OFFLOAD = '1';
-      env.__GLX_VENDOR_LIBRARY_NAME = 'nvidia';
-    }
+  if (process.platform === 'linux' && settings.discreteGpu !== false && /nvidia/i.test(gpu || '')) {
+    env.__NV_PRIME_RENDER_OFFLOAD = '1';
+    env.__GLX_VENDOR_LIBRARY_NAME = 'nvidia';
   }
   const child = spawn(command.java, command.args, {
     cwd: command.cwd,
@@ -202,4 +215,4 @@ function accountFor(account) {
   return { name, uuid: account.uuid || offlineUuid(name), token: '0', userType: 'legacy', xuid: '', ely: false };
 }
 
-module.exports = { prepare, start, buildCommand, accountFor, splitArgs };
+module.exports = { prepare, start, buildCommand, accountFor, checkedJvmArgs };

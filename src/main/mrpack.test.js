@@ -7,7 +7,8 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
-const { applyOverrides, installDropped, installIndex, safeRel, sync, rangeSatisfied } = require('./mrpack');
+const { applyOverrides, installDropped, installIndex, safeRel, sync } = require('./mrpack');
+const mods = require('./mods');
 const { openZip, readEntry } = require('./zip');
 const zip = require('./fixtures/zip');
 
@@ -104,55 +105,71 @@ test('an override cannot leave the game folder or replace launcher state', async
   await fsp.rm(root, { recursive: true, force: true });
 });
 
-test('leftover mods tied to an older Minecraft go to the trash, unknown ones stay', async t => {
+test('disable only incompatible unmanaged mods and preserve disabled copies', async t => {
   const root = await tempRoot();
   t.after(() => fsp.rm(root, { recursive: true, force: true }));
   await fsp.mkdir(path.join(root, 'mods'), { recursive: true });
   const jar = (depends) => zip([{ name: 'fabric.mod.json', data: JSON.stringify({
     id: 'x', name: 'X', version: '1', ...(depends ? { depends: { minecraft: depends } } : {}),
   }) }]);
-  await fsp.writeFile(path.join(root, 'mods', 'stale.jar'), jar(['26.2']));
-  await fsp.writeFile(path.join(root, 'mods', 'stale-disabled.jar.disabled'), jar('>=26.2 <26.3'));
-  await fsp.writeFile(path.join(root, 'mods', 'user-unknown.jar'), jar(null));
-  await fsp.writeFile(path.join(root, 'mods', 'not-a-mod.jar'), 'garbage');
-  await fsp.writeFile(path.join(root, 'mods', 'kept.jar'), jar('>=26.3'));
+  const dir = path.join(root, 'mods');
+  const stale = jar(['26.2']);
+  const disabled = jar('>=26.2 <26.3');
+  await fsp.writeFile(path.join(dir, 'stale.jar'), stale);
+  await fsp.writeFile(path.join(dir, 'stale.jar.disabled'), disabled);
+  await fsp.writeFile(path.join(dir, 'user-unknown.jar'), jar(null));
+  await fsp.writeFile(path.join(dir, 'unknown-range.jar'), jar('<26.3 >=26.1-pre.1'));
+  await fsp.writeFile(path.join(dir, 'not-a-mod.jar'), 'garbage');
+  await fsp.writeFile(path.join(dir, 'kept.jar'), jar('>=26.3'));
+  await fsp.writeFile(path.join(dir, 'indexed.jar'), stale);
   const cache = path.join(root, 'launcher', 'mrpack');
   await fsp.mkdir(cache, { recursive: true });
-  const newIndex = { game: 'minecraft', files: [], dependencies: { minecraft: '26.3' } };
+  const newIndex = { game: 'minecraft', files: [{ path: 'mods/indexed.jar' }], dependencies: { minecraft: '26.3' } };
   const newPack = path.join(root, 'launcher', 'mrpack', 'newver.mrpack');
-  await fsp.writeFile(newPack, zip([{ name: 'modrinth.index.json', data: JSON.stringify(newIndex) }]));
+  await fsp.writeFile(newPack, zip([
+    { name: 'modrinth.index.json', data: JSON.stringify(newIndex) },
+    { name: 'overrides/mods/override.jar', data: stale },
+  ]));
   const applied = await installIndex(root, newPack, {});
-  assert.deepEqual(applied.swept.sort(), ['stale-disabled.jar.disabled', 'stale.jar']);
-  assert.equal(fs.existsSync(path.join(root, 'launcher', 'removed', 'stale.jar')), true);
-  assert.equal(fs.existsSync(path.join(root, 'mods', 'user-unknown.jar')), true);
-  assert.equal(fs.existsSync(path.join(root, 'mods', 'not-a-mod.jar')), true);
-  assert.equal(fs.existsSync(path.join(root, 'mods', 'kept.jar')), true);
+  assert.deepEqual(applied.swept, ['stale.jar']);
+  assert.deepEqual(await fsp.readFile(path.join(dir, 'stale.jar.disabled')), disabled);
+  assert.deepEqual(await fsp.readFile(path.join(dir, 'stale (1).jar.disabled')), stale);
+  assert.equal(fs.existsSync(path.join(dir, 'stale.jar')), false);
+  assert.equal(fs.existsSync(path.join(root, 'launcher', 'removed')), false);
+  const listed = await mods.list(root, '26.3');
+  assert.equal(listed.find(mod => mod.file === 'stale (1).jar')?.warn, 'не для 26.3');
+  assert.equal(listed.find(mod => mod.file === 'unknown-range.jar')?.warn, null);
+  for (const name of ['user-unknown.jar', 'unknown-range.jar', 'not-a-mod.jar', 'kept.jar', 'indexed.jar', 'override.jar']) {
+    assert.equal(fs.existsSync(path.join(dir, name)), true, name);
+  }
+  await mods.setEnabled(root, 'stale (1).jar', true);
+  assert.deepEqual(await fsp.readFile(path.join(dir, 'stale (1).jar')), stale);
 });
 
-test('fabric-style ranges are read the way the loader reads them', () => {
-  const parts = [26, 3, 0];
-  assert.equal(require('./mrpack').rangeSatisfied(parts, ['26.2']), false);
-  assert.equal(require('./mrpack').rangeSatisfied(parts, ['26.3']), true);
-  assert.equal(require('./mrpack').rangeSatisfied(parts, '>=26.2 <26.3'), false);
-  assert.equal(require('./mrpack').rangeSatisfied(parts, '>=26.2'), true);
-  assert.equal(require('./mrpack').rangeSatisfied(parts, '~26.2'), false);
-  assert.equal(require('./mrpack').rangeSatisfied(parts, '~26.3'), true);
-  assert.equal(require('./mrpack').rangeSatisfied(parts, '^26.2'), true);
-  assert.equal(require('./mrpack').rangeSatisfied(parts, '26.x'), true);
-  assert.equal(require('./mrpack').rangeSatisfied(parts, '>=26.2 <26.4'), true);
-  assert.equal(require('./mrpack').rangeSatisfied(parts, ['26.2', '26.3']), true);
-  assert.equal(require('./mrpack').rangeSatisfied(parts, 'who-knows-what'), true);
+test('Minecraft dependency checks reject only known, incompatible ranges', () => {
+  for (const range of ['26.2', '>=26.2 <26.3', '~26.2', '26.2.x', ['26.2', '<26.2']]) {
+    assert.equal(mods.minecraftIncompatible(range, '26.3'), true, String(range));
+  }
+  for (const range of ['>=26.2', '~26.3', '^26.2', '26.x', '* <27', ['26.2', '26.3'],
+    '<26.3 >=26.1-pre.1', ['26.2', 'unknown'], '>=26.x', [], undefined]) {
+    assert.equal(mods.minecraftIncompatible(range, '26.3'), false, String(range));
+  }
+  assert.equal(mods.minecraftIncompatible('26.3', '26.3.1'), true);
+  assert.equal(mods.minecraftIncompatible('>26.3', '26.3.1'), false);
+  for (const mc of ['26w14a', '26.3-pre.1']) assert.equal(mods.minecraftIncompatible('>=26.4', mc), false);
 });
 
 test('the removal sweep knows the previous mrpack index and disabled twins', async t => {
   const root = await tempRoot();
   t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const oldHash = crypto.createHash('sha1').update('off').digest('hex');
   // The old pack's index; old launchers never recorded entries without sha1 in pack.json.
   const oldIndex = {
     game: 'minecraft',
     files: [
       { path: 'mods/oldmod.jar', downloads: ['https://cdn.modrinth.com/old.jar'] },
-      { path: 'mods/twin.jar', hashes: { sha1: 'x' }, downloads: ['https://cdn.modrinth.com/twin.jar'] },
+      { path: 'mods/twin.jar', hashes: { sha1: oldHash }, downloads: ['https://cdn.modrinth.com/twin.jar'] },
+      { path: 'mods/replaced.jar', hashes: { sha1: oldHash }, downloads: ['https://cdn.modrinth.com/replaced.jar'] },
     ],
     dependencies: { minecraft: '26.2' },
   };
@@ -162,13 +179,15 @@ test('the removal sweep knows the previous mrpack index and disabled twins', asy
   await fsp.mkdir(path.join(root, 'mods'), { recursive: true });
   await fsp.writeFile(path.join(root, 'mods', 'oldmod.jar'), 'stale');
   await fsp.writeFile(path.join(root, 'mods', 'twin.jar.disabled'), 'off');
+  await fsp.writeFile(path.join(root, 'mods', 'replaced.jar.disabled'), 'player replacement');
   const newIndex = { game: 'minecraft', files: [], dependencies: { minecraft: '26.3' } };
   const newPack = path.join(root, 'launcher', 'mrpack', 'newver.mrpack');
   await fsp.writeFile(newPack, zip([{ name: 'modrinth.index.json', data: JSON.stringify(newIndex) }]));
-  const previous = { versionId: 'oldver', files: [{ path: 'mods/twin.jar', sha1: 'x' }] };
+  const previous = { versionId: 'oldver', files: [{ path: 'mods/twin.jar', sha1: oldHash }] };
   await installIndex(root, newPack, { previous });
   assert.equal(fs.existsSync(path.join(root, 'mods', 'oldmod.jar')), false);
   assert.equal(fs.existsSync(path.join(root, 'mods', 'twin.jar.disabled')), false);
+  assert.equal(await fsp.readFile(path.join(root, 'mods', 'replaced.jar.disabled'), 'utf8'), 'player replacement');
 });
 
 test('a zip header cannot ask for a directory bigger than the file', async () => {
@@ -247,21 +266,97 @@ test('unchanged packs preserve player configuration; a new pack applies its defa
   const pack = zip([
     { name: 'modrinth.index.json', data: JSON.stringify({ game: 'minecraft', files: [], dependencies: { minecraft: '26.2' } }) },
     { name: 'overrides/options.txt', data: 'pack-defaults' },
+    { name: 'overrides/config/player.json', data: '{}' },
+    { name: 'overrides/resourcepacks/old.zip', data: 'obsolete-pack' },
+  ]);
+  const replacement = zip([
+    { name: 'modrinth.index.json', data: JSON.stringify({ game: 'minecraft', files: [], dependencies: { minecraft: '26.3' } }) },
+    { name: 'overrides/options.txt', data: 'new-pack-defaults' },
   ]);
   const cache = path.join(root, 'launcher', 'mrpack');
   await fsp.mkdir(cache, { recursive: true });
   await fsp.writeFile(path.join(cache, 'v1.mrpack'), pack);
   let id = 'v1';
-  t.mock.method(globalThis, 'fetch', async () => Response.json([{
-    id, version_number: id, files: [{ filename: 'pack.mrpack', url: 'https://cdn.modrinth.com/example.mrpack',
-      size: pack.length, hashes: { sha1: crypto.createHash('sha1').update(pack).digest('hex') } }],
-  }]));
+  t.mock.method(globalThis, 'fetch', async () => {
+    const body = id === 'v1' ? pack : replacement;
+    return Response.json([{
+      id, version_number: id, files: [{ filename: 'pack.mrpack', url: 'https://cdn.modrinth.com/example.mrpack',
+        size: body.length, hashes: { sha1: crypto.createHash('sha1').update(body).digest('hex') } }],
+    }]);
+  });
   assert.equal((await sync(root, config)).config.minecraft, '26.2');
   await fsp.writeFile(path.join(root, 'options.txt'), 'player-choice');
+  await fsp.writeFile(path.join(root, 'config', 'player.json'), '{"custom":true}');
   await sync(root, config);
   assert.equal(await fsp.readFile(path.join(root, 'options.txt'), 'utf8'), 'player-choice');
   id = 'v2';
-  await fsp.writeFile(path.join(cache, 'v2.mrpack'), pack);
+  await fsp.writeFile(path.join(cache, 'v2.mrpack'), replacement);
   await sync(root, config);
-  assert.equal(await fsp.readFile(path.join(root, 'options.txt'), 'utf8'), 'pack-defaults');
+  assert.equal(await fsp.readFile(path.join(root, 'options.txt'), 'utf8'), 'new-pack-defaults');
+  assert.equal(await fsp.readFile(path.join(root, 'config', 'player.json'), 'utf8'), '{"custom":true}');
+  assert.equal(fs.existsSync(path.join(root, 'resourcepacks', 'old.zip')), false);
+});
+
+test('offline launch uses only an installed pack with no interrupted update', async t => {
+  const root = await tempRoot();
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const config = { minecraft: '26.2', pack: { modrinthProject: 'example' } };
+  const launcher = path.join(root, 'launcher');
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }));
+  await assert.rejects(sync(root, config), /Modrinth/);
+  await fsp.mkdir(launcher);
+  const local = { project: 'example', versionId: 'v1', files: [], dependencies: { minecraft: '26.3' } };
+  const stateFile = path.join(launcher, 'pack.json');
+  await fsp.writeFile(stateFile, JSON.stringify(local));
+  const result = await sync(root, config);
+  assert.equal(result.offline, true);
+  assert.equal(result.config.minecraft, '26.3');
+  assert.deepEqual(JSON.parse(await fsp.readFile(stateFile, 'utf8')), local);
+  const cache = path.join(launcher, 'mrpack');
+  await fsp.mkdir(cache);
+  const invalidPack = zip([{ name: 'modrinth.index.json', data: JSON.stringify({ files: [] }) },
+    { name: 'overrides/options.txt', data: 'bad entry', method: 9 }]);
+  await fsp.writeFile(path.join(cache, 'v2.mrpack'), invalidPack);
+  fetch.mock.mockImplementation(async () => Response.json([{
+    id: 'v2', files: [{ filename: 'pack.mrpack', url: 'https://cdn.modrinth.com/pack.mrpack' }],
+  }]));
+  await assert.rejects(sync(root, config), /Не удалось прочитать файл сборки/);
+  assert.equal(await fsp.readFile(path.join(launcher, 'pack.pending'), 'utf8'), 'v2');
+  fetch.mock.mockImplementation(async () => new Response(null, { status: 404 }));
+  await assert.rejects(sync(root, config), /Modrinth/);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(sync(root, config, { signal: controller.signal }), { name: 'AbortError' });
+});
+
+test('sync reuses verified file hashes and rechecks same-sized replacements', async t => {
+  const root = await tempRoot();
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const config = { pack: { modrinthProject: 'example' } };
+  const checksum = body => crypto.createHash('sha1').update(body).digest('hex');
+  const jar = Buffer.from('mod file');
+  const url = 'https://cdn.modrinth.com/example.jar';
+  const pack = zip([{ name: 'modrinth.index.json', data: JSON.stringify({
+    files: [{ path: 'mods/example.jar', downloads: [url], hashes: { sha1: checksum(jar) }, fileSize: jar.length }],
+  }) }]);
+  const cache = path.join(root, 'launcher', 'mrpack');
+  const dir = path.join(root, 'mods');
+  const file = path.join(dir, 'example.jar');
+  await fsp.mkdir(cache, { recursive: true });
+  await fsp.mkdir(dir);
+  await fsp.writeFile(path.join(cache, 'v1.mrpack'), pack);
+  await fsp.writeFile(file, jar);
+  t.mock.method(globalThis, 'fetch', async request => request === url ? new Response(jar) : Response.json([{
+    id: 'v1', files: [{ filename: 'pack.mrpack', url: 'https://cdn.modrinth.com/pack.mrpack', hashes: { sha1: checksum(pack) } }],
+  }]));
+  const read = t.mock.method(fs, 'createReadStream');
+  await sync(root, config);
+  assert.equal(read.mock.callCount(), 2);
+  await sync(root, config);
+  assert.equal(read.mock.callCount(), 2);
+  await fsp.writeFile(`${file}.new`, Buffer.from('bad file'));
+  await fsp.rename(`${file}.new`, file);
+  assert.equal((await sync(root, config)).downloaded, 1);
+  assert.equal(read.mock.callCount(), 3);
+  assert.deepEqual(await fsp.readFile(file), jar);
 });

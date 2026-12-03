@@ -47,3 +47,14 @@ test('two files for one mod in a batch leave only the last version', async t => 
   await mods.add(root, '26.2', [source, next]);
   assert.deepEqual(await fs.readdir(path.join(root, 'mods')), ['next.jar']);
 });
+
+test('a rejected recycle operation keeps the mod available and ignores pack trash folders', async t => {
+  const { root, old, jar } = await fixture(t);
+  await mods.remove(root, path.basename(old));
+  const trash = path.join(root, 'launcher', 'removed');
+  await fs.mkdir(path.join(trash, 'shader'));
+  const recycle = t.mock.fn(async () => { throw new Error('recycle bin unavailable'); });
+  await mods.emptyTrash(root, recycle);
+  assert.equal(recycle.mock.callCount(), 1);
+  assert.deepEqual(await fs.readFile(path.join(trash, path.basename(old))), jar);
+});

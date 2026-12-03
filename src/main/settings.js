@@ -55,6 +55,8 @@ class Settings {
       const stored = JSON.parse(unwrapPayload(fs.readFileSync(file)));
       if (!stored || typeof stored !== 'object' || Array.isArray(stored)
         || (stored.accounts !== undefined && !Array.isArray(stored.accounts))) throw new Error('Invalid settings');
+      this.lockedAccountSecrets = stored.accountSecrets;
+      delete stored.accountSecrets;
       Object.assign(this.data, stored);
     } catch (e) {
       if (e.code !== 'ENOENT') {
@@ -137,10 +139,13 @@ class Settings {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       const tmp = this.file + '.tmp';
-      fs.writeFileSync(tmp, writePayload(this.data));
+      const box = this.lockedAccountSecrets ? null : locker();
+      fs.writeFileSync(tmp, writePayload(this.data, box, this.lockedAccountSecrets));
       fs.renameSync(tmp, this.file);
+      return true;
     } catch (e) {
       console.error('settings not saved', e);
+      return false;
     }
   }
 }
@@ -174,8 +179,16 @@ function unwrapPayload(raw, box = locker()) {
   const text = buf.toString('utf8');
   const data = JSON.parse(text);
   if (!data.accountSecrets) return text;
-  if (!box || !String(data.accountSecrets).startsWith(MARK)) throw new Error('cannot decrypt account secrets');
-  const secrets = JSON.parse(box.decryptString(Buffer.from(data.accountSecrets.slice(MARK.length), 'base64')));
+  if (typeof data.accountSecrets !== 'string' || !data.accountSecrets.startsWith(MARK)) throw new Error('cannot decrypt account secrets');
+  if (!box) return text;
+  let decrypted;
+  try {
+    decrypted = box.decryptString(Buffer.from(data.accountSecrets.slice(MARK.length), 'base64'));
+  } catch {
+    // The profile is usable even if the system keyring is locked.
+    return text;
+  }
+  const secrets = JSON.parse(decrypted);
   data.accounts = (data.accounts || []).map(account => ({
     ...secrets.find(secret => secret.id === account.id), ...account,
   }));
@@ -183,26 +196,22 @@ function unwrapPayload(raw, box = locker()) {
   return JSON.stringify(data);
 }
 
-function writePayload(data, box = locker()) {
-  if (!box) {
-    // Without a keyring the file would be readable by anyone on the machine;
-    // tokens are dropped instead and the player re-logs in on the next launch.
-    const safe = {
-      ...data,
-      accounts: (data.accounts || []).map(({ accessToken, refreshToken, clientToken, ...profile }) => profile),
-    };
-    return JSON.stringify(safe, null, 2);
-  }
-  const secrets = (data.accounts || []).map(({ id, accessToken, refreshToken, clientToken }) => ({
-    id, accessToken, refreshToken, clientToken,
-  }));
+function writePayload(data, box = locker(), lockedAccountSecrets) {
   // Older builds must still see valid JSON, profiles and preferences instead of resetting everything.
-  return JSON.stringify({
+  const safe = {
     ...data,
     accounts: (data.accounts || []).map(({ accessToken, refreshToken, clientToken, ...profile }) => profile),
     lastLaunch: data.lastLaunch ? { at: data.lastLaunch.at, server: data.lastLaunch.server } : null,
-    accountSecrets: MARK + box.encryptString(JSON.stringify(secrets)).toString('base64'),
-  }, null, 2);
+  };
+  if (box) {
+    const secrets = (data.accounts || []).map(({ id, accessToken, refreshToken, clientToken }) => ({
+      id, accessToken, refreshToken, clientToken,
+    }));
+    safe.accountSecrets = MARK + box.encryptString(JSON.stringify(secrets)).toString('base64');
+  } else if (lockedAccountSecrets) {
+    safe.accountSecrets = lockedAccountSecrets;
+  }
+  return JSON.stringify(safe, null, 2);
 }
 
 module.exports = { Settings, DEFAULTS, normalizeAccounts, writePayload, unwrapPayload, publicAccount };

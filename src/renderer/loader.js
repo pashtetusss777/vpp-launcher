@@ -2723,6 +2723,10 @@
     }
     line.hidden = false;
     const ver = pack.local?.versionNumber || pack.remote?.versionNumber || '';
+    if (pack.offline) {
+      line.textContent = ` · сборка ${ver} (Modrinth недоступен)`;
+      return;
+    }
     if (pack.error) {
       line.textContent = ` · сборка: ${pack.error}`;
       return;
@@ -2822,6 +2826,10 @@
       if (pack.minecraft) boot.config.minecraft = pack.minecraft;
       if (pack.fabricLoader) boot.config.fabricLoader = pack.fabricLoader;
       showBuild();
+      if (pack.swept?.length) {
+        toast('warn', `Несовместимые моды отключены: ${pack.swept.slice(0, 3).join(', ')}${pack.swept.length > 3 ? '…' : ''}`, 'warn');
+        if (state.page === 'mods') refreshMods().catch(() => {});
+      }
     });
     if (boot.pack?.enabled) {
       api.pack.status().then(pack => {

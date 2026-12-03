@@ -1,20 +1,17 @@
 'use strict';
 
-const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
-const crypto = require('crypto');
-const { Readable, Transform } = require('stream');
-const { pipeline } = require('stream/promises');
 const {
-  exists, readJson, writeJson, sha1File, fetchJson, fetchWithRetry,
+  exists, readJson, writeJson, sha1File, modrinth,
 } = require('./util');
 const { openZip, readEntry, readModInfo } = require('./zip');
+const { downloadFile } = require('./download');
 const mods = require('./mods');
 const curseforge = require('./curseforge');
 
-const MODRINTH = 'https://api.modrinth.com/v2';
 const STATE_FILE = 'launcher/pack.json';
+const validVersionId = id => typeof id === 'string' && /^[\w-]{1,64}$/.test(id);
 
 function projectId(config) {
   const id = String(config?.pack?.modrinthProject || '').trim();
@@ -66,18 +63,8 @@ function clientWanted(file) {
   return side !== 'unsupported';
 }
 
-async function modrinth(pathname) {
-  try {
-    return await fetchJson(MODRINTH + pathname);
-  } catch (e) {
-    if (e.status === 429) throw new Error('Modrinth просит подождать минуту');
-    if (e.status === 404) throw new Error('Modrinth не нашёл этот модпак');
-    throw new Error(e.message?.includes('HTTP') ? 'Modrinth не ответил' : (e.message || 'Modrinth не ответил'));
-  }
-}
-
-async function latestVersion(project) {
-  const versions = await modrinth(`/project/${encodeURIComponent(project)}/version`);
+async function latestVersion(project, signal) {
+  const versions = await modrinth(`/project/${encodeURIComponent(project)}/version`, { signal });
   if (!Array.isArray(versions) || !versions.length) throw new Error('У модпака нет версий на Modrinth');
   // Prefer a version that actually ships an .mrpack
   const withPack = versions.find(v => (v.files || []).some(f => /\.mrpack$/i.test(f.filename || f.file_name || '')));
@@ -90,6 +77,7 @@ function pickMrpackFile(version) {
   const any = files.find(f => /\.mrpack$/i.test(f.filename || ''));
   const file = primary || any || files.find(f => f.primary) || files[0];
   if (!file?.url) throw new Error('В версии модпака нет файла .mrpack');
+  if (!/^https:\/\//i.test(file.url)) throw new Error('Ссылка на файл сборки не подходит');
   return {
     url: file.url,
     filename: file.filename || 'pack.mrpack',
@@ -99,49 +87,23 @@ function pickMrpackFile(version) {
   };
 }
 
-async function downloadFile(url, dest, { sha1, size, signal, onBytes } = {}) {
-  if (!/^https:\/\//i.test(url)) throw new Error('Ссылка на файл сборки не подходит');
-  await fsp.mkdir(path.dirname(dest), { recursive: true });
-  const tmp = dest + '.part';
-  let lastError;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    let got = 0;
-    try {
-      const res = await fetchWithRetry(url, { signal });
-      const hash = crypto.createHash('sha1');
-      const counter = new Transform({
-        transform(chunk, _enc, cb) {
-          hash.update(chunk);
-          got += chunk.length;
-          onBytes?.(chunk.length);
-          cb(null, chunk);
-        },
-      });
-      await pipeline(Readable.fromWeb(res.body), counter, fs.createWriteStream(tmp), { signal });
-      const digest = hash.digest('hex');
-      if (sha1 && digest !== sha1.toLowerCase()) {
-        await fsp.rm(tmp, { force: true });
-        throw new Error(`Контрольная сумма не сошлась: ${path.basename(dest)}`);
-      }
-      await fsp.rm(dest, { force: true });
-      await fsp.rename(tmp, dest);
-      if (size != null && got !== size) onBytes?.(0); // no-op; sizes may omit
-      return;
-    } catch (e) {
-      await fsp.rm(tmp, { force: true }).catch(() => {});
-      lastError = e;
-      if (signal?.aborted) throw e;
-    }
-  }
-  throw lastError;
+function fileStamp(stat, sha1) {
+  return `${sha1}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}`;
 }
 
-async function fileMatches(abs, sha1, size) {
+async function fileMatches(abs, sha1, size, verification) {
   try {
     const st = await fsp.stat(abs);
     if (!st.isFile()) return false;
     if (size != null && size > 0 && st.size !== size) return false;
-    if (sha1) return (await sha1File(abs)) === sha1.toLowerCase();
+    if (!sha1) return true;
+    const key = verification && path.relative(verification.root, abs);
+    const stamp = fileStamp(st, sha1);
+    if (verification?.known?.[key] !== stamp) {
+      if (await sha1File(abs) !== sha1.toLowerCase()) return false;
+      if (fileStamp(await fsp.stat(abs), sha1) !== stamp) return false;
+    }
+    if (verification) verification.files[key] = stamp;
     return true;
   } catch {
     return false;
@@ -149,9 +111,9 @@ async function fileMatches(abs, sha1, size) {
 }
 
 // A switched-off mod is the same jar named *.jar.disabled. It is already here.
-async function haveFile(abs, sha1, size) {
-  if (await fileMatches(abs, sha1, size)) return true;
-  if (/\.jar$/i.test(abs)) return fileMatches(abs + '.disabled', sha1, size);
+async function haveFile(abs, sha1, size, verification) {
+  if (await fileMatches(abs, sha1, size, verification)) return true;
+  if (/\.jar$/i.test(abs)) return fileMatches(abs + '.disabled', sha1, size, verification);
   return false;
 }
 
@@ -217,77 +179,35 @@ function depsFromIndex(index) {
   return out;
 }
 
-// Parse numeric Minecraft version components for dependency comparisons.
-function mcVersionParts(version) {
-  const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(String(version).trim());
-  return m ? [+m[1], +m[2] || 0, +m[3] || 0] : null;
-}
-
-function cmpPartial(v, target) {
-  for (let i = 0; i < 3; i++) {
-    if (target[i] == null) continue;
-    if (v[i] !== target[i]) return v[i] - target[i];
-  }
-  return 0;
-}
-
-function clauseSatisfied(parts, clause) {
-  const m = /^(>=|<=|>|<|=|\^|~)?v?(\d+)(?:\.(\d+|x|\*))?(?:\.(\d+|x|\*))?$/i.exec(clause.trim());
-  if (!m) return true;
-  const wild = s => s == null || /^(x|\*)$/i.test(s);
-  const target = [+m[2], wild(m[3]) ? null : +m[3], wild(m[4]) ? null : +m[4]];
-  if (m[1] === '^') {
-    if (parts[0] !== target[0]) return false;
-    return cmpPartial(parts, target) >= 0;
-  }
-  if (m[1] === '~') {
-    if (parts[0] !== target[0] || (target[1] != null && parts[1] !== target[1])) return false;
-    return cmpPartial(parts, target) >= 0;
-  }
-  if (wild(m[3])) return parts[0] === target[0];
-  const cmp = cmpPartial(parts, target);
-  if (m[1] === '>=') return cmp >= 0;
-  if (m[1] === '<=') return cmp <= 0;
-  if (m[1] === '>') return cmp > 0;
-  if (m[1] === '<') return cmp < 0;
-  return cmp === 0;
-}
-
-function rangeSatisfied(parts, declaration) {
-  const items = Array.isArray(declaration) ? declaration : [declaration];
-  for (const item of items) {
-    if (typeof item !== 'string') return true;
-    const clauses = item.trim().split(/\s+/).filter(Boolean);
-    if (!clauses.length) return true;
-    // Fabric joins clauses of one string with AND; array items are OR.
-    if (clauses.every(c => clauseSatisfied(parts, c))) return true;
-  }
-  return false;
-}
-
 // Check unmanaged JARs against depends.minecraft; exempt index and override paths.
-async function sweepIncompatible(root, mc, keepPaths, overridesList) {
-  const safe = new Set(keepPaths);
-  for (const rel of overridesList || []) if (/^mods\//.test(rel)) safe.add(rel);
-  const parts = mcVersionParts(mc);
-  if (!parts) return [];
+async function sweepIncompatible(root, mc, keepPaths) {
+  // Keep case-only variants of managed paths on case-insensitive filesystems too.
+  const safe = new Set(Array.from(keepPaths, rel => rel.toLowerCase()));
   const dir = mods.modsDir(root);
   let names = [];
-  try { names = await fsp.readdir(dir); } catch { return []; }
+  try { names = await fsp.readdir(dir, { withFileTypes: true }); } catch (e) {
+    if (e.code === 'ENOENT') return [];
+    throw e;
+  }
   const swept = [];
-  for (const name of names) {
-    if (!/\.jar(\.disabled)?$/i.test(name)) continue;
-    const rel = `mods/${name}`;
-    if (safe.has(rel)) continue;
-    if (name.endsWith('.disabled') && safe.has(`mods/${name.slice(0, -9)}`)) continue;
-    let info = null;
-    try { info = await readModInfo(path.join(dir, name)); } catch { continue; }
-    const dep = info?.info?.depends?.minecraft;
-    if (!dep || rangeSatisfied(parts, dep)) continue;
-    const trash = path.join(root, 'launcher', 'removed');
-    await fsp.mkdir(trash, { recursive: true });
-    await fsp.rename(path.join(dir, name), path.join(trash, name)).catch(() => {});
-    if (fs.existsSync(path.join(trash, name))) swept.push(name);
+  for (const entry of names) {
+    const { name } = entry;
+    if (!entry.isFile() || !/\.jar$/i.test(name) || safe.has(`mods/${name.toLowerCase()}`)) continue;
+    const source = path.join(dir, name);
+    const mod = await readModInfo(source, { withIcon: false }).catch(() => null);
+    if (!mods.minecraftIncompatible(mod?.info?.depends?.minecraft, mc)) continue;
+    for (let n = 0; ; n++) {
+      const base = n ? `${name.slice(0, -4)} (${n})${name.slice(-4)}` : name;
+      const dest = path.join(dir, `${base}.disabled`);
+      try {
+        await mods.moveMod(source, dest);
+      } catch (e) {
+        if (e.code === 'EEXIST') continue;
+        throw e;
+      }
+      swept.push(name);
+      break;
+    }
   }
   return swept;
 }
@@ -326,11 +246,13 @@ async function status(root, config) {
   };
 }
 
-async function installIndex(root, mrpackPath, { signal, report, previous, label = 'Ставим моды', applyPackOverrides = true } = {}) {
+async function installIndex(root, mrpackPath, {
+  signal, report, previous, verification, label = 'Ставим моды', applyPackOverrides = true, sweepMods = true,
+} = {}) {
   const stage = (text, extra = {}) => report?.(text, extra);
   stage('Читаем состав сборки…');
   const index = await readIndexFromMrpack(mrpackPath);
-  const wanted = index.files.filter(clientWanted).map(f => {
+  const indexFiles = index.files.filter(clientWanted).map(f => {
     const rel = safeRel(f.path);
     const downloads = (f.downloads || []).map(packDownload).filter(Boolean);
     if ((f.downloads || []).some(u => /^https:\/\//i.test(u)) && !downloads.length) {
@@ -343,39 +265,28 @@ async function installIndex(root, mrpackPath, { signal, report, previous, label 
       size: f.fileSize || f.file_size || 0,
       downloads,
     };
-  }).filter(f => f.sha1 && f.downloads.length);
+  });
+  const wanted = indexFiles.filter(f => f.sha1 && f.downloads.length);
 
-  const prevPaths = new Set();
+  const prevPaths = new Map();
   for (const file of previous?.files || []) {
-    try { prevPaths.add(safeRel(file.path)); } catch { /* a saved path must not escape the game folder */ }
+    try { prevPaths.set(safeRel(file.path), file.sha1); } catch { /* skip unsafe paths */ }
   }
   // Recover index paths omitted by older pack.json files from the cached mrpack.
-  if (previous?.versionId) {
+  if (validVersionId(previous?.versionId) && !previous?.verified) {
     try {
       const oldPack = path.join(root, 'launcher', 'mrpack', `${previous.versionId}.mrpack`);
-      const zip = await openZip(oldPack);
-      const raw = await readEntry(zip, 'modrinth.index.json', 8 * 1048576);
-      if (raw) for (const f of JSON.parse(raw.toString('utf8')).files || []) {
-        try { prevPaths.add(safeRel(f.path)); } catch { /* never touch unsafe paths */ }
+      const oldIndex = await readIndexFromMrpack(oldPack);
+      for (const f of oldIndex.files.filter(clientWanted)) {
+        try { prevPaths.set(safeRel(f.path), f.hashes?.sha1); } catch { /* skip unsafe paths */ }
       }
     } catch { /* no cached mrpack for that version */ }
   }
-  const nextPaths = new Set(wanted.map(f => f.path));
-  if (previous) {
-    for (const rel of prevPaths) {
-      if (nextPaths.has(rel)) continue;
-      await fsp.rm(path.join(root, ...rel.split('/')), { force: true }).catch(() => {});
-      // Disabled mods use the .jar.disabled suffix.
-      if (/\.jar$/i.test(rel)) {
-        await fsp.rm(path.join(root, ...(`${rel}.disabled`).split('/')), { force: true }).catch(() => {});
-      }
-    }
-  }
-
   const missing = [];
   for (const file of wanted) {
+    signal?.throwIfAborted();
     const abs = path.join(root, ...file.path.split('/'));
-    if (!await haveFile(abs, file.sha1, file.size || null)) missing.push(file);
+    if (!await haveFile(abs, file.sha1, file.size, verification)) missing.push(file);
   }
 
   if (missing.length) {
@@ -388,8 +299,9 @@ async function installIndex(root, mrpackPath, { signal, report, previous, label 
       const abs = path.join(root, ...file.path.split('/'));
       await downloadFile(file.downloads[0], abs, {
         sha1: file.sha1,
-        size: file.size,
+        size: file.size || undefined,
         signal,
+        attempts: 3,
         onBytes: n => {
           done += n;
           stage(`${label} · ${files + 1} из ${missing.length}`, {
@@ -410,30 +322,39 @@ async function installIndex(root, mrpackPath, { signal, report, previous, label 
     }
   }
 
+  signal?.throwIfAborted();
   stage('Применяем конфиги сборки…');
-  const prevOverrides = [];
-  for (const rel of previous?.overrides || []) {
-    try { prevOverrides.push(safeRel(rel)); } catch { /* ignore a path that could leave the game folder */ }
-  }
   const overrides = applyPackOverrides ? await applyOverrides(mrpackPath, root) : (previous?.overrides || []);
-  if (previous) {
-    for (const rel of prevOverrides) {
-      if (overrides.includes(rel)) continue;
-      if (nextPaths.has(rel)) continue;
-      await fsp.rm(path.join(root, ...rel.split('/')), { force: true }).catch(() => {});
+  const nextPaths = new Set([...indexFiles.map(f => f.path), ...overrides]);
+  const keep = new Set(Array.from(nextPaths, rel => rel.toLowerCase()));
+  for (const old of previous?.overrides || []) {
+    let rel;
+    try { rel = safeRel(old); } catch { continue; }
+    // Keep game and mod settings even when a new pack stops shipping them.
+    if (/^(mods|resourcepacks|shaderpacks)\//i.test(rel) && !prevPaths.has(rel)) prevPaths.set(rel, '');
+  }
+  for (const [rel, sha1] of prevPaths) {
+    if (keep.has(rel.toLowerCase()) || /^(?:options\.txt$|config\/)/i.test(rel)) continue;
+    const file = path.join(root, ...rel.split('/'));
+    const obsolete = [file];
+    if (/\.jar$/i.test(rel) && !keep.has(`${rel.toLowerCase()}.disabled`)) obsolete.push(file + '.disabled');
+    // A user may have replaced a pack file with a different mod under the same name.
+    for (const target of obsolete) {
+      if (/^[\da-f]{40}$/i.test(sha1 || '') && !await fileMatches(target, sha1)) continue;
+      await fsp.rm(target, { force: true }).catch(() => {});
     }
   }
 
   const deps = depsFromIndex(index);
   let swept = [];
-  if (deps.minecraft) {
-    swept = await sweepIncompatible(root, deps.minecraft, wanted.map(f => f.path), overrides);
+  if (sweepMods && /^\d+\.\d+(?:\.\d+)?$/.test(deps.minecraft || '')) {
+    swept = await sweepIncompatible(root, deps.minecraft, nextPaths);
     if (swept.length) {
-      stage(`Убраны несовместимые с ${deps.minecraft} моды (${swept.length}): ${swept.slice(0, 3).join(', ')}${swept.length > 3 ? '…' : ''}`);
+      stage(`Отключены несовместимые с ${deps.minecraft} моды: ${swept.length}`);
     }
   }
 
-  return { index, wanted, missing, overrides, swept, deps };
+  return { index, indexFiles, wanted, missing, overrides, swept, deps };
 }
 
 async function installJarZip(root, archive, mc) {
@@ -492,7 +413,7 @@ async function installCurse(root, archive, manifest, report) {
     const dest = path.join(mods.modsDir(root), filename);
     const sha1 = (file.hashes || []).find(h => h.algo === 1)?.value || '';
     if (await haveFile(dest, sha1, file.fileLength || null)) continue;
-    await downloadFile(url, dest, { sha1, size: file.fileLength || 0 });
+    await downloadFile(url, dest, { sha1, size: file.fileLength || undefined, attempts: 3 });
     downloaded++;
   }
   stage('Применяем конфиги сборки…');
@@ -515,7 +436,7 @@ async function installDropped(root, file, mc, report) {
     throw new Error('Это не архив .mrpack или .zip');
   }
   if (zip.entries.has('modrinth.index.json')) {
-    const applied = await installIndex(root, file, { report });
+    const applied = await installIndex(root, file, { report, sweepMods: false });
     return {
       kind: 'mrpack',
       name: applied.index.name || base,
@@ -544,24 +465,42 @@ async function sync(root, config, { signal, report } = {}) {
   const stage = (text, extra = {}) => report?.({ stage: 'pack', text, ...extra });
   stage('Проверяем сборку на Modrinth…');
 
-  const version = await latestVersion(project);
-  const packFile = pickMrpackFile(version);
   const local = await loadState(root);
+  const pending = path.join(root, 'launcher', 'pack.pending');
+  let version;
+  try {
+    version = await latestVersion(project, signal);
+  } catch (e) {
+    signal?.throwIfAborted();
+    if (local?.project !== project || !validVersionId(local.versionId) || !Array.isArray(local.files) || await exists(pending)) throw e;
+    stage('Modrinth недоступен. Используем установленную сборку.');
+    return {
+      offline: true,
+      versionId: local.versionId,
+      versionNumber: local.versionNumber || local.versionId,
+      config: effectiveConfig(config, local),
+      state: local,
+    };
+  }
+  const packFile = pickMrpackFile(version);
   const versionId = version.id;
+  if (!validVersionId(versionId)) throw new Error('Modrinth вернул некорректный ID сборки');
   const versionNumber = version.version_number || version.name || versionId;
 
   const cacheDir = path.join(root, 'launcher', 'mrpack');
   await fsp.mkdir(cacheDir, { recursive: true });
   const mrpackPath = path.join(cacheDir, `${versionId}.mrpack`);
 
-  const needPack = !(await fileMatches(mrpackPath, packFile.sha1, packFile.size));
+  const verification = { root, known: local?.verified, files: Object.create(null) };
+  const needPack = !(await fileMatches(mrpackPath, packFile.sha1, packFile.size, verification));
   if (needPack) {
     stage(`Скачиваем сборку ${versionNumber}…`, { done: 0, total: packFile.size || 1 });
     let done = 0;
     await downloadFile(packFile.url, mrpackPath, {
       sha1: packFile.sha1,
-      size: packFile.size,
+      size: packFile.size || undefined,
       signal,
+      attempts: 3,
       onBytes: n => {
         done += n;
         stage(`Скачиваем сборку ${versionNumber}…`, {
@@ -572,28 +511,34 @@ async function sync(root, config, { signal, report } = {}) {
     });
   }
 
+  signal?.throwIfAborted();
+  // A failed update can leave mixed files. Don't launch that instance offline.
+  await fsp.writeFile(pending, versionId);
   const applied = await installIndex(root, mrpackPath, {
     signal,
     previous: local,
+    verification,
     applyPackOverrides: local?.versionId !== versionId,
+    sweepMods: local?.lastSweep !== versionId,
     label: 'Обновляем моды',
     report: (text, extra) => stage(text, extra),
   });
-  const { index, wanted, missing, overrides, deps } = applied;
+  const { indexFiles, missing, overrides, swept, deps } = applied;
   const state = {
     project,
     versionId,
     versionNumber,
     name: version.name || versionNumber,
     // Record all index paths so future updates can clean up obsolete files.
-    files: applied.index.files.map(f => {
-      try { return { path: safeRel(f.path), sha1: f.hashes?.sha1 || '' }; } catch { return null; }
-    }).filter(Boolean),
+    files: indexFiles.map(({ path, sha1 }) => ({ path, sha1 })),
     overrides,
+    verified: verification.files,
+    lastSweep: versionId,
     dependencies: deps,
     updatedAt: Date.now(),
   };
   await saveState(root, state);
+  await fsp.rm(pending, { force: true });
 
   // Clean old cached mrpacks
   try {
@@ -605,20 +550,15 @@ async function sync(root, config, { signal, report } = {}) {
 
   stage('Сборка актуальна', { done: 1, total: 1 });
 
-  const merged = {
-    ...config,
-    ...(deps.minecraft ? { minecraft: deps.minecraft } : {}),
-    ...(deps.fabricLoader ? { fabricLoader: deps.fabricLoader } : {}),
-  };
-
   return {
     skipped: false,
     updated: !local || local.versionId !== versionId || missing.length > 0,
     versionId,
     versionNumber,
     downloaded: missing.length,
-    config: merged,
+    config: effectiveConfig(config, state),
     state,
+    swept,
   };
 }
 
@@ -641,5 +581,4 @@ module.exports = {
   installIndex,
   applyOverrides,
   safeRel,
-  rangeSatisfied,
 };
