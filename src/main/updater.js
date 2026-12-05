@@ -46,8 +46,11 @@ function assetFor(assets, version, platform = process.platform, arch = process.a
   const name = (suffix) => assets.find(a => a.name === `VanillaPlusPlus-${version}-${suffix}`);
   if (platform === 'win32') return name('portable.zip');
   if (platform === 'darwin') return name(arch === 'arm64' ? 'arm64.zip' : 'x64.zip');
+  // electron-builder names AppImages x86_64/aarch64; older releases used x64/arm64
   if (appImage) {
-    return name(`${arch === 'arm64' ? 'arm64' : 'x64'}.AppImage`);
+    return arch === 'arm64'
+      ? name('arm64.AppImage') || name('aarch64.AppImage')
+      : name('x64.AppImage') || name('x86_64.AppImage');
   }
   if (arch === 'arm64') return name('arm64.tar.gz') || name('aarch64.pacman');
   return name('x64.tar.gz') || name('x64.pacman') || name('amd64.deb');

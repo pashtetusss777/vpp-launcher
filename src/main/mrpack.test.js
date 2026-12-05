@@ -109,29 +109,31 @@ test('disable only incompatible unmanaged mods and preserve disabled copies', as
   const root = await tempRoot();
   t.after(() => fsp.rm(root, { recursive: true, force: true }));
   await fsp.mkdir(path.join(root, 'mods'), { recursive: true });
-  const jar = (depends) => zip([{ name: 'fabric.mod.json', data: JSON.stringify({
-    id: 'x', name: 'X', version: '1', ...(depends ? { depends: { minecraft: depends } } : {}),
+  const jar = (id, depends) => zip([{ name: 'fabric.mod.json', data: JSON.stringify({
+    id, name: id, version: '1', ...(depends ? { depends: { minecraft: depends } } : {}),
   }) }]);
   const dir = path.join(root, 'mods');
-  const stale = jar(['26.2']);
-  const disabled = jar('>=26.2 <26.3');
+  const stale = jar('stale', ['26.2']);
+  const disabled = jar('stale', '>=26.2 <26.3');
   await fsp.writeFile(path.join(dir, 'stale.jar'), stale);
   await fsp.writeFile(path.join(dir, 'stale.jar.disabled'), disabled);
-  await fsp.writeFile(path.join(dir, 'user-unknown.jar'), jar(null));
-  await fsp.writeFile(path.join(dir, 'unknown-range.jar'), jar('<26.3 >=26.1-pre.1'));
+  await fsp.writeFile(path.join(dir, 'user-unknown.jar'), jar('unknown'));
+  await fsp.writeFile(path.join(dir, 'unknown-range.jar'), jar('unknown-range', '<26.3 >=26.1-pre.1'));
   await fsp.writeFile(path.join(dir, 'not-a-mod.jar'), 'garbage');
-  await fsp.writeFile(path.join(dir, 'kept.jar'), jar('>=26.3'));
-  await fsp.writeFile(path.join(dir, 'indexed.jar'), stale);
+  await fsp.writeFile(path.join(dir, 'kept.jar'), jar('kept', '>=26.3'));
+  await fsp.writeFile(path.join(dir, 'indexed.jar'), jar('indexed', '~26.2'));
+  await fsp.writeFile(path.join(dir, 'imported-copy.jar'), jar('override', '>=26.3'));
   const cache = path.join(root, 'launcher', 'mrpack');
   await fsp.mkdir(cache, { recursive: true });
   const newIndex = { game: 'minecraft', files: [{ path: 'mods/indexed.jar' }], dependencies: { minecraft: '26.3' } };
   const newPack = path.join(root, 'launcher', 'mrpack', 'newver.mrpack');
   await fsp.writeFile(newPack, zip([
     { name: 'modrinth.index.json', data: JSON.stringify(newIndex) },
-    { name: 'overrides/mods/override.jar', data: stale },
+    { name: 'overrides/mods/override.jar', data: jar('override', '~26.2') },
   ]));
   const applied = await installIndex(root, newPack, {});
-  assert.deepEqual(applied.swept, ['stale.jar']);
+  assert.deepEqual(applied.swept.sort(), ['imported-copy.jar', 'stale.jar']);
+  assert.equal(fs.existsSync(path.join(dir, 'imported-copy.jar.disabled')), true);
   assert.deepEqual(await fsp.readFile(path.join(dir, 'stale.jar.disabled')), disabled);
   assert.deepEqual(await fsp.readFile(path.join(dir, 'stale (1).jar.disabled')), stale);
   assert.equal(fs.existsSync(path.join(dir, 'stale.jar')), false);

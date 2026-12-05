@@ -34,6 +34,7 @@
 - **Resource packs and shaders.** One toggle each. Iris for shaders gets installed on its own if it is missing.
 - **Accounts.** Microsoft, Ely.by, or a plain nickname for servers that allow it. Skins can be changed right in the launcher.
 - **Your own mods and packs.** Drag a `.jar`, `.mrpack` or `.zip` into the window, the launcher handles the rest.
+- **Import from other launchers.** Prism Launcher, MultiMC, PolyMC, Legacy Launcher and the standard Minecraft launcher: tick the mods, resource packs, shaders and settings to copy into Vanilla++. Available on first launch and in Settings.
 - **Launcher updates.** Press the button on the banner and everything else happens on its own. Every update file is checked against its checksum.
 - **Logs.** A live log tail in the UI and an honest take on crashes instead of panicking over every hiccup.
 

@@ -174,6 +174,7 @@
             <input id="modSearch" placeholder="Поиск по модам" autocomplete="off" spellcheck="false">
           </label>
           <button class="btn wash only-local" id="modAdd"><svg class="ic"><use href="#i-plus"/></svg>Добавить мод</button>
+          <button type="button" class="btn wash only-local" data-import-open><svg class="ic"><use href="#i-copy"/></svg>Импорт</button>
           <button class="btn wash only-local" data-act="folder-mods"><svg class="ic"><use href="#i-folder"/></svg>Папка</button>
         </div>
         <div class="hint only-local"><svg class="ic"><use href="#i-download"/></svg>Можно перетащить .jar, .mrpack или .zip — моды из сборки поставятся сами</div>
@@ -473,6 +474,10 @@
 
               <div class="group-label st" style="--i:6">Лаунчер</div>
               <div class="set st" style="--i:7">
+                <div><div class="set-name">Импорт из другого лаунчера</div><div class="set-sub">Моды, ресурспаки, шейдеры и настройки</div></div>
+                <button type="button" class="btn wash small" data-import-open><svg class="ic"><use href="#i-copy"/></svg>Выбрать</button>
+              </div>
+              <div class="set st" style="--i:7">
                 <div class="set-col">
                   <div class="set-name">После запуска игры</div>
                   <div class="segmented" id="afterLaunch">
@@ -539,7 +544,40 @@
       </div>
     </div>
 
+    <div class="ask" id="welcome" hidden>
+      <div class="ask-card glass">
+        <div class="card-head"><svg class="ic"><use href="#i-puzzle"/></svg><span>Добро пожаловать в Vanilla++!</span></div>
+        <p class="ask-text" id="welcomeText">Если раньше играли в другом лаунчере, моды, ресурспаки, шейдеры и настройки можно перенести сюда за пару кликов. Ваши старые файлы останутся на месте.</p>
+        <div class="welcome-sources" id="welcomeSources" hidden></div>
+        <div class="ask-actions">
+          <button class="btn wash" id="welcomeLater">Позже</button>
+          <button class="btn primary" id="welcomeImport">Перенести моды</button>
+        </div>
+      </div>
+    </div>
+
     <div class="toast" id="toast"><span class="chip-ic"><svg><use href="#i-check"/></svg></span><span class="toast-text"></span></div>
+    <dialog class="import-dialog" id="importDialog" aria-labelledby="importTitle">
+      <header class="import-head">
+        <span class="row-icon"><svg class="ic"><use href="#i-copy"/></svg></span>
+        <div>
+          <h2 id="importTitle">Импорт из другого лаунчера</h2>
+          <p>Выберите, что скопировать в Vanilla++. Существующие файлы сохранятся.</p>
+        </div>
+        <button type="button" class="icon-btn" id="importClose" aria-label="Закрыть"><svg><use href="#i-close"/></svg></button>
+      </header>
+      <div class="import-body">
+        <aside class="import-sidebar" aria-label="Источники">
+          <div class="import-sources" id="importSources"></div>
+          <button type="button" class="btn wash small" id="importPick"><svg class="ic"><use href="#i-folder"/></svg>Выбрать папку…</button>
+        </aside>
+        <div class="import-files" id="importFiles" aria-label="Файлы для импорта"></div>
+      </div>
+      <footer class="import-actions">
+        <span id="importSummary" role="status" aria-live="polite"></span>
+        <button type="button" class="btn primary" id="importCopy" disabled>Импортировать</button>
+      </footer>
+    </dialog>
   </div>
 </div>
 

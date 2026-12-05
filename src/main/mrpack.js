@@ -1,6 +1,7 @@
 'use strict';
 
 const fsp = require('fs/promises');
+const { constants } = require('fs');
 const path = require('path');
 const {
   exists, readJson, writeJson, sha1File, modrinth,
@@ -12,6 +13,7 @@ const curseforge = require('./curseforge');
 
 const STATE_FILE = 'launcher/pack.json';
 const validVersionId = id => typeof id === 'string' && /^[\w-]{1,64}$/.test(id);
+const isGameSetting = rel => /^(?:options\.txt$|config\/)/i.test(rel);
 
 function projectId(config) {
   const id = String(config?.pack?.modrinthProject || '').trim();
@@ -130,7 +132,7 @@ async function readIndexFromMrpack(mrpackPath) {
 // GNU tar (the `tar` on Arch and most Linux) cannot read a zip, and an .mrpack is a zip.
 // Read the two override folders ourselves. client-overrides is applied second, so it wins.
 // Files land in the game folder only after every entry has been read.
-async function applyOverrides(mrpackPath, root) {
+async function applyOverrides(mrpackPath, root, { preserveSettings = false } = {}) {
   const zip = await openZip(mrpackPath);
   const staging = path.join(root, 'launcher', 'mrpack-staging');
   await fsp.rm(staging, { recursive: true, force: true });
@@ -163,7 +165,12 @@ async function applyOverrides(mrpackPath, root) {
     for (const rel of applied) {
       const dest = path.join(root, ...rel.split('/'));
       await fsp.mkdir(path.dirname(dest), { recursive: true });
-      await fsp.copyFile(path.join(staging, ...rel.split('/')), dest);
+      const exclusive = preserveSettings && isGameSetting(rel);
+      try {
+        await fsp.copyFile(path.join(staging, ...rel.split('/')), dest, exclusive ? constants.COPYFILE_EXCL : 0);
+      } catch (e) {
+        if (!exclusive || e.code !== 'EEXIST') throw e;
+      }
     }
     return applied;
   } finally {
@@ -179,7 +186,7 @@ function depsFromIndex(index) {
   return out;
 }
 
-// Check unmanaged JARs against depends.minecraft; exempt index and override paths.
+// Prefer managed mods over user copies with the same Fabric ID.
 async function sweepIncompatible(root, mc, keepPaths) {
   // Keep case-only variants of managed paths on case-insensitive filesystems too.
   const safe = new Set(Array.from(keepPaths, rel => rel.toLowerCase()));
@@ -189,13 +196,23 @@ async function sweepIncompatible(root, mc, keepPaths) {
     if (e.code === 'ENOENT') return [];
     throw e;
   }
-  const swept = [];
+  const managedIds = new Set();
+  const unmanaged = [];
   for (const entry of names) {
     const { name } = entry;
-    if (!entry.isFile() || !/\.jar$/i.test(name) || safe.has(`mods/${name.toLowerCase()}`)) continue;
+    if (!entry.isFile() || !/\.jar$/i.test(name)) continue;
     const source = path.join(dir, name);
     const mod = await readModInfo(source, { withIcon: false }).catch(() => null);
-    if (!mods.minecraftIncompatible(mod?.info?.depends?.minecraft, mc)) continue;
+    if (!mod?.info) continue;
+    if (safe.has(`mods/${name.toLowerCase()}`)) {
+      if (typeof mod.info.id === 'string') managedIds.add(mod.info.id);
+    } else {
+      unmanaged.push({ name, source, info: mod.info });
+    }
+  }
+  const swept = [];
+  for (const { name, source, info } of unmanaged) {
+    if (!managedIds.has(info.id) && !mods.minecraftIncompatible(info.depends?.minecraft, mc)) continue;
     for (let n = 0; ; n++) {
       const base = n ? `${name.slice(0, -4)} (${n})${name.slice(-4)}` : name;
       const dest = path.join(dir, `${base}.disabled`);
@@ -248,6 +265,7 @@ async function status(root, config) {
 
 async function installIndex(root, mrpackPath, {
   signal, report, previous, verification, label = 'Ставим моды', applyPackOverrides = true, sweepMods = true,
+  preserveSettings = false,
 } = {}) {
   const stage = (text, extra = {}) => report?.(text, extra);
   stage('Читаем состав сборки…');
@@ -324,7 +342,9 @@ async function installIndex(root, mrpackPath, {
 
   signal?.throwIfAborted();
   stage('Применяем конфиги сборки…');
-  const overrides = applyPackOverrides ? await applyOverrides(mrpackPath, root) : (previous?.overrides || []);
+  const overrides = applyPackOverrides
+    ? await applyOverrides(mrpackPath, root, { preserveSettings })
+    : (previous?.overrides || []);
   const nextPaths = new Set([...indexFiles.map(f => f.path), ...overrides]);
   const keep = new Set(Array.from(nextPaths, rel => rel.toLowerCase()));
   for (const old of previous?.overrides || []) {
@@ -334,7 +354,7 @@ async function installIndex(root, mrpackPath, {
     if (/^(mods|resourcepacks|shaderpacks)\//i.test(rel) && !prevPaths.has(rel)) prevPaths.set(rel, '');
   }
   for (const [rel, sha1] of prevPaths) {
-    if (keep.has(rel.toLowerCase()) || /^(?:options\.txt$|config\/)/i.test(rel)) continue;
+    if (keep.has(rel.toLowerCase()) || isGameSetting(rel)) continue;
     const file = path.join(root, ...rel.split('/'));
     const obsolete = [file];
     if (/\.jar$/i.test(rel) && !keep.has(`${rel.toLowerCase()}.disabled`)) obsolete.push(file + '.disabled');
@@ -350,7 +370,7 @@ async function installIndex(root, mrpackPath, {
   if (sweepMods && /^\d+\.\d+(?:\.\d+)?$/.test(deps.minecraft || '')) {
     swept = await sweepIncompatible(root, deps.minecraft, nextPaths);
     if (swept.length) {
-      stage(`Отключены несовместимые с ${deps.minecraft} моды: ${swept.length}`);
+      stage(`Отключены несовместимые моды и дубликаты: ${swept.length}`);
     }
   }
 
@@ -519,6 +539,7 @@ async function sync(root, config, { signal, report } = {}) {
     previous: local,
     verification,
     applyPackOverrides: local?.versionId !== versionId,
+    preserveSettings: !local,
     sweepMods: local?.lastSweep !== versionId,
     label: 'Обновляем моды',
     report: (text, extra) => stage(text, extra),

@@ -28,6 +28,12 @@ contextBridge.exposeInMainWorld('vanilla', {
     remove: file => call('mods:remove', file),
     restore: token => call('mods:restore', token),
   },
+  imports: {
+    discover: () => call('import:discover'),
+    pick: () => call('import:pick'),
+    preview: id => call('import:preview', id),
+    copy: (id, selected) => call('import:copy', id, selected),
+  },
   packs: {
     list: kind => call('packs:list', kind),
     add: (kind, files) => call('packs:add', kind, files),

@@ -38,6 +38,7 @@ const DEFAULTS = {
   beta: false,
   servers: null,
   lastLaunch: null,
+  importOfferDismissed: false,
   analytics: false,
   consentAsked: false,
   clientId: null,

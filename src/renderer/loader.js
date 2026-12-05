@@ -2684,7 +2684,7 @@
 
   // ------------------------------------------------------------------ the loader's own name and what it runs
 
-  function askAnalytics() {
+  function askAnalytics(then) {
     const el = $('#ask');
     el.hidden = false;
     requestAnimationFrame(() => el.classList.add('on'));
@@ -2698,6 +2698,7 @@
       } catch { state.settings.analytics = on; }
       setSwitch('analytics', on);
       toast(on ? 'send' : 'minus', on ? 'Спасибо! Статистика будет отправляться' : 'Статистика не отправляется', on ? 'good' : '');
+      if (then) setTimeout(then, 360);
     }
   }
 
@@ -2746,6 +2747,219 @@
     showPack(boot.pack);
   }
 
+  const importDialog = $('#importDialog');
+  const importFiles = $('#importFiles');
+  const importSummary = $('#importSummary');
+  const importCopy = $('#importCopy');
+  const importPick = $('#importPick');
+  const importLabels = { mods: 'Моды', resourcepacks: 'Ресурспаки', shaderpacks: 'Шейдеры', config: 'Настройки' };
+  const importBrands = {
+    prism: ['Prism Launcher', 'prism.png'],
+    legacy: ['Legacy Launcher', 'legacy.png'],
+    multi: ['MultiMC', 'multi.svg'],
+    poly: ['PolyMC', 'poly.svg'],
+    minecraft: ['Minecraft Launcher', 'minecraft.png'],
+    folder: ['Своя папка'],
+  };
+  let importSources = [];
+  let importSource = null;
+  let importRows = new Map();
+  let importLoading = false;
+  let importCopying = false;
+
+  function updateImportButtons() {
+    const busy = importLoading || importCopying;
+    importPick.disabled = busy;
+    $('#importClose').disabled = importCopying;
+    $$('#importSources button').forEach(button => { button.disabled = busy; });
+    const count = $$('input:checked:not(:disabled)', importFiles).length;
+    importCopy.disabled = busy || !count;
+    importCopy.textContent = importCopying ? 'Копируем…' : count ? `Импортировать (${count})` : 'Импортировать';
+  }
+
+  function drawImportSources() {
+    const sourceList = $('#importSources');
+    sourceList.replaceChildren();
+    for (const source of importSources) {
+      const [brand, image] = importBrands[source.launcher] || importBrands.folder;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'import-source';
+      button.setAttribute('aria-pressed', String(source.id === importSource?.id));
+      const logo = document.createElement('span');
+      logo.className = 'import-source-icon';
+      if (image) {
+        const img = document.createElement('img');
+        img.src = `assets/launchers/${image}`;
+        img.alt = '';
+        logo.append(img);
+      } else {
+        logo.innerHTML = icon('folder');
+      }
+      const label = document.createElement('span');
+      const name = document.createElement('strong');
+      name.textContent = brand;
+      const profile = document.createElement('small');
+      profile.textContent = source.name;
+      label.append(name, profile);
+      button.append(logo, label);
+      button.addEventListener('click', () => selectImportSource(source));
+      sourceList.append(button);
+    }
+    updateImportButtons();
+  }
+
+  function drawImportFiles(items) {
+    importRows = new Map();
+    importFiles.replaceChildren();
+    for (const [kind, title] of Object.entries(importLabels)) {
+      const group = items.filter(item => item.kind === kind);
+      if (!group.length) continue;
+      const heading = document.createElement('h3');
+      heading.textContent = `${title} · ${group.length}`;
+      importFiles.append(heading);
+      for (const item of group) {
+        const row = document.createElement('label');
+        row.className = 'import-file';
+        const check = document.createElement('input');
+        check.type = 'checkbox';
+        check.value = item.rel;
+        check.disabled = !!item.blocked;
+        const copy = document.createElement('span');
+        copy.className = 'import-file-text';
+        const name = document.createElement('strong');
+        name.textContent = item.title;
+        const detail = document.createElement('small');
+        detail.textContent = [item.version, item.blocked || (item.inactive ? 'Будет отключён' : '')].filter(Boolean).join(' · ');
+        copy.append(name, detail);
+        row.append(check, copy);
+        importFiles.append(row);
+        importRows.set(item.rel, { check, detail });
+      }
+    }
+    if (!items.length) importFiles.textContent = 'В этом профиле нет файлов для импорта.';
+    updateImportButtons();
+  }
+
+  async function selectImportSource(source) {
+    importSource = source;
+    importLoading = true;
+    importFiles.textContent = 'Читаем файлы профиля…';
+    importSummary.textContent = '';
+    drawImportSources();
+    try {
+      drawImportFiles(await api.imports.preview(source.id));
+    } catch (e) {
+      importFiles.textContent = e.message;
+    } finally {
+      importLoading = false;
+      updateImportButtons();
+    }
+  }
+
+  async function openImport() {
+    if (importDialog.open || importLoading || importCopying) return;
+    importSources = [];
+    importSource = null;
+    importFiles.textContent = 'Ищем профили Minecraft…';
+    importSummary.textContent = '';
+    importLoading = true;
+    drawImportSources();
+    importDialog.showModal();
+    try {
+      importSources = await api.imports.discover();
+      if (!importDialog.open) return;
+      if (importSources.length) await selectImportSource(importSources[0]);
+      else importFiles.textContent = 'Профили не найдены. Выберите папку игры вручную.';
+    } catch (e) {
+      importFiles.textContent = e.message;
+    } finally {
+      importLoading = false;
+      updateImportButtons();
+    }
+  }
+
+  async function showWelcome() {
+    const el = $('#welcome');
+    const found = $('#welcomeSources');
+    const sources = await api.imports.discover().catch(() => []);
+    const launchers = [...new Set(sources.map(source => source.launcher))].filter(id => importBrands[id]?.[1]);
+    found.replaceChildren(...launchers.map(id => {
+      const [name, image] = importBrands[id];
+      const chip = document.createElement('span');
+      chip.className = 'welcome-source';
+      const img = document.createElement('img');
+      img.src = `assets/launchers/${image}`;
+      img.alt = '';
+      chip.append(img, name);
+      return chip;
+    }));
+    found.hidden = !launchers.length;
+    if (launchers.length) {
+      $('#welcomeText').textContent = 'Нашли Minecraft в других лаунчерах. Моды, ресурспаки, шейдеры и настройки можно перенести сюда за пару кликов, старые файлы останутся на месте.';
+    }
+    el.hidden = false;
+    requestAnimationFrame(() => el.classList.add('on'));
+    const close = () => {
+      el.classList.remove('on');
+      setTimeout(() => { el.hidden = true; }, 320);
+      save({ importOfferDismissed: true }, true);
+    };
+    $('#welcomeLater').onclick = close;
+    $('#welcomeImport').onclick = () => { close(); openImport(); };
+  }
+
+  $$('[data-import-open]').forEach(button => button.addEventListener('click', openImport));
+  $('#importClose').addEventListener('click', () => importDialog.close());
+  importDialog.addEventListener('cancel', e => { if (importCopying) e.preventDefault(); });
+  importFiles.addEventListener('change', updateImportButtons);
+  importPick.addEventListener('click', async () => {
+    importLoading = true;
+    updateImportButtons();
+    try {
+      const source = await api.imports.pick();
+      if (source && importDialog.open) {
+        importSources.push(source);
+        await selectImportSource(source);
+      }
+    } catch (e) {
+      importSummary.textContent = e.message;
+    } finally {
+      importLoading = false;
+      updateImportButtons();
+    }
+  });
+  importCopy.addEventListener('click', async () => {
+    const selected = $$('input:checked:not(:disabled)', importFiles).map(input => input.value);
+    importCopying = true;
+    importFiles.inert = true;
+    importSummary.textContent = '';
+    updateImportButtons();
+    try {
+      const results = await api.imports.copy(importSource.id, selected);
+      let copied = 0, skipped = 0, failed = 0;
+      for (const result of results) {
+        const row = importRows.get(result.rel);
+        if (result.imported) copied++;
+        if (result.skipped) skipped++;
+        if (result.error) failed++;
+        row.detail.textContent = result.error || result.skipped || 'Скопировано';
+        row.check.disabled = !result.error;
+        row.check.checked = !!result.error;
+      }
+      importSummary.textContent = `Скопировано: ${copied} · Пропущено: ${skipped} · Ошибок: ${failed}`;
+      if (copied) {
+        await Promise.allSettled([refreshMods(), loadShelf('packs'), loadShelf('shaders')]);
+      }
+    } catch (e) {
+      importSummary.textContent = e.message;
+    } finally {
+      importCopying = false;
+      importFiles.inert = false;
+      updateImportButtons();
+    }
+  });
+
   // ------------------------------------------------------------------ start
 
   async function start() {
@@ -2791,7 +3005,9 @@
     showBuild();
     setSwitch('analytics', !!state.settings.analytics);
     setSwitch('discreteGpu', state.settings.discreteGpu !== false);
-    if (boot.analyticsAsk) askAnalytics();
+    const welcome = !(state.settings.importOfferDismissed || state.settings.lastLaunch);
+    if (boot.analyticsAsk) askAnalytics(welcome ? showWelcome : null);
+    else if (welcome) showWelcome();
     const updateBanner = $('#updateBanner');
     if (updateBanner) {
       updateBanner.addEventListener('click', async () => {
@@ -2827,7 +3043,7 @@
       if (pack.fabricLoader) boot.config.fabricLoader = pack.fabricLoader;
       showBuild();
       if (pack.swept?.length) {
-        toast('warn', `Несовместимые моды отключены: ${pack.swept.slice(0, 3).join(', ')}${pack.swept.length > 3 ? '…' : ''}`, 'warn');
+        toast('warn', `Сборка отключила моды: ${pack.swept.slice(0, 3).join(', ')}${pack.swept.length > 3 ? '…' : ''}`, 'warn');
         if (state.page === 'mods') refreshMods().catch(() => {});
       }
     });

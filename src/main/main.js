@@ -14,6 +14,7 @@ const mods = require('./mods');
 const packs = require('./packs');
 const catalog = require('./catalog');
 const mrpack = require('./mrpack');
+const launcherImport = require('./launcher-import');
 const game = require('./game');
 const client = require('./client');
 const { ping } = require('./ping');
@@ -219,6 +220,10 @@ async function init() {
 
 async function launch(server) {
   if (session.phase !== 'idle') return { ok: false };
+  if (importRunning) {
+    send('game:error', { text: 'Дождитесь окончания импорта' });
+    return { ok: false };
+  }
   const s = settings.get();
   let account = currentAccount(s);
   if (!account) {
@@ -654,6 +659,25 @@ function handle(channel, fn) {
 }
 
 let installChain = Promise.resolve();
+let importRunning = false;
+let importSources = new Map();
+
+function enqueueInstall(run) {
+  const job = installChain.then(run, run);
+  installChain = job.then(() => {}, () => {});
+  return job;
+}
+
+function rememberImportSource(source) {
+  const id = randomUUID();
+  importSources.set(id, source);
+  return { id, launcher: source.launcher, name: source.name };
+}
+
+async function importMinecraft(root) {
+  const pack = await mrpack.loadState(root);
+  return pack || !mrpack.projectId(config) ? mrpack.effectiveConfig(config, pack).minecraft : '';
+}
 
 async function installProject(source, kind, projectId, seen, versionId, context) {
   const key = `${source}:${kind}:${projectId}`;
@@ -706,9 +730,7 @@ async function installCatalog(source, kind, projectId, versionId) {
     }
     return { name: names[0] || '', extra, iris };
   };
-  const job = installChain.then(run, run);
-  installChain = job.then(() => {}, () => {});
-  return job;
+  return enqueueInstall(run);
 }
 
 function registerIpc() {
@@ -737,6 +759,40 @@ function registerIpc() {
   handle('mods:toggle', (file, on) => mods.setEnabled(gameRoot(), file, on));
   handle('mods:remove', file => mods.remove(gameRoot(), file));
   handle('mods:restore', token => mods.restore(gameRoot(), token));
+  handle('import:discover', async () => {
+    const sources = await launcherImport.discover(gameRoot());
+    importSources = new Map();
+    return sources.map(rememberImportSource);
+  });
+  handle('import:pick', async () => {
+    const result = await dialog.showOpenDialog(win, { title: 'Папка игры другого лаунчера', properties: ['openDirectory'] });
+    if (result.canceled) return null;
+    const source = await launcherImport.manualSource(result.filePaths[0], gameRoot());
+    if (!source) throw new Error('В этой папке нет файлов Minecraft для импорта');
+    return rememberImportSource(source);
+  });
+  handle('import:preview', async id => {
+    const source = importSources.get(id);
+    if (!source) throw new Error('Источник не найден. Откройте импорт ещё раз');
+    const items = await launcherImport.inspectSource(source, await importMinecraft(gameRoot()));
+    source.items = new Map(items.map(item => [item.rel, item]));
+    return items;
+  });
+  handle('import:copy', async (id, selected) => {
+    if (session.phase !== 'idle' || importRunning) throw new Error('Импорт доступен, пока игра не запущена');
+    const source = importSources.get(id);
+    if (!source?.items || !Array.isArray(selected) || !selected.length || selected.some(rel => !source.items.has(rel))) {
+      throw new Error('Выберите файлы из списка импорта');
+    }
+    const items = [...new Set(selected)].map(rel => source.items.get(rel)).filter(item => !item.blocked);
+    const root = gameRoot();
+    importRunning = true;
+    try {
+      return await enqueueInstall(async () => launcherImport.copySelected(root, source, items, await importMinecraft(root)));
+    } finally {
+      importRunning = false;
+    }
+  });
   handle('packs:list', kind => packs.list(gameRoot(), kind));
   handle('packs:add', (kind, files) => packs.add(gameRoot(), kind, files));
   handle('packs:toggle', (kind, file, on) => packs.setOn(gameRoot(), kind, file, on));

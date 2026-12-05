@@ -27,6 +27,9 @@ test('release assets use the same architecture names as the build configuration'
   ]) {
     assert.equal(assetFor(assets, version, platform, arch, appImage).name, `VanillaPlusPlus-${version}-${suffix}`);
   }
+  const built = ['x86_64.AppImage', 'aarch64.AppImage'].map(suffix => ({ name: `VanillaPlusPlus-${version}-${suffix}` }));
+  assert.equal(assetFor(built, version, 'linux', 'x64', '/app.AppImage').name, `VanillaPlusPlus-${version}-x86_64.AppImage`);
+  assert.equal(assetFor(built, version, 'linux', 'arm64', '/app.AppImage').name, `VanillaPlusPlus-${version}-aarch64.AppImage`);
 });
 
 test('update files must come from GitHub over https with a sha256 digest', () => {

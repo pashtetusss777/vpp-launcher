@@ -7,6 +7,7 @@ const { readModInfo } = require('./zip');
 const { safeName } = require('./packs');
 
 const cache = new Map();
+const isBuiltin = id => ['litka', 'fabric-api', 'fabric'].includes(id);
 
 function modsDir(root) {
   return path.join(root, 'mods');
@@ -127,7 +128,7 @@ async function add(root, mc, files) {
       continue;
     }
     const info = describe(mod.info, name);
-    if (['litka', 'fabric-api', 'fabric'].includes(info.id)) {
+    if (isBuiltin(info.id)) {
       results.push({ file: name, error: `«${info.name}» уже встроен в лоадер`, builtin: true });
       continue;
     }
@@ -219,4 +220,4 @@ async function emptyTrash(root, moveToRecycleBin) {
   }
 }
 
-module.exports = { list, add, setEnabled, moveMod, remove, restore, emptyTrash, modsDir, inspect, minecraftIncompatible };
+module.exports = { list, add, setEnabled, moveMod, remove, restore, emptyTrash, modsDir, inspect, isBuiltin, minecraftIncompatible };
